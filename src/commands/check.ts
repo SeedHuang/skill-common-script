@@ -5,12 +5,14 @@ import { runCriteriaEngine } from './check-criteria-engine.js';
 import { checkLandings } from './check-landings.js';
 import { checkRules } from './check-rules.js';
 import { checkSkills } from './check-skills.js';
+import { jsonEnvelope } from './json-envelope.js';
 
 export interface CheckObservableCliOptions {
   json?: boolean;
   root?: string;
   terms?: string;
   exempt?: string;
+  rulesDir?: string;
 }
 
 /**
@@ -21,9 +23,10 @@ export function checkObservableCommand(options: CheckObservableCliOptions = {}):
   const root = resolve(options.root ?? process.cwd());
   const termsFile = resolve(options.terms ?? join(root, 'tools', 'quality', 'observable-terms.json'));
   const exemptFile = resolve(options.exempt ?? join(root, 'tools', 'quality', 'observable-exempt.json'));
+  const rulesDir = options.rulesDir ? resolve(options.rulesDir) : undefined;
 
   try {
-    const { report } = runObservable({ root, strictRoot: options.root === undefined, termsFile, exemptFile });
+    const { report } = runObservable({ root, strictRoot: options.root === undefined, termsFile, exemptFile, ...(rulesDir ? { rulesDir } : {}) });
     if (options.json) {
       process.stdout.write(`${JSON.stringify(report)}\n`);
     } else {
@@ -50,10 +53,11 @@ export function registerCheckCommands(program: Command): void {
 
   check
     .command('observable')
-    .description('扫描 rules/ 与 skills/：主观词命中且无可观察标记即失败')
+    .description('扫描规则投影与 skills/：主观词命中且无可观察标记即失败')
     .option('--check', '兼容旧调用（本命令默认即检查模式）', false)
     .option('--json', '以 JSON 输出报告（结果在首行）', false)
     .option('--root <dir>', '扫描根（默认当前目录）')
+    .option('--rules-dir <dir>', '规则投影目录（默认 <root>/output/rules，缺则 <root>/rules）')
     .option('--terms <file>', '词表 JSON（默认 <root>/tools/quality/observable-terms.json）')
     .option('--exempt <file>', '豁免清单 JSON（默认 <root>/tools/quality/observable-exempt.json）')
     .action((options: CheckObservableCliOptions) => {
@@ -65,13 +69,21 @@ export function registerCheckCommands(program: Command): void {
     .description('核对账本里的 path:line 是否真实存在')
     .option('--ledger <dir>', '账本目录（必填；按 cwd 解析）')
     .option('--root <dir>', '项目根（默认当前目录）', process.cwd())
-    .action((options: { ledger?: string; root: string }) => {
+    .option('--json', '以 JSON 信封输出', false)
+    .action((options: { ledger?: string; root: string; json?: boolean }) => {
       if (!options.ledger) {
-        console.error('用法：scs check landings --root <项目根> --ledger <账本目录>');
+        const message = '用法：scs check landings --root <项目根> --ledger <账本目录>';
+        if (options.json) console.log(jsonEnvelope(2, null, [message]));
+        else console.error(message);
         process.exitCode = 2;
         return;
       }
       const r = checkLandings({ root: resolve(options.root), ledger: resolve(options.ledger) });
+      if (options.json) {
+        console.log(jsonEnvelope(r.code, { out: r.out, err: r.err }, r.err));
+        process.exitCode = r.code;
+        return;
+      }
       for (const line of r.out) console.log(line);
       for (const line of r.err) console.error(line);
       process.exitCode = r.code;

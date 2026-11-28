@@ -5,6 +5,10 @@ import { registerLedgerCommands } from './commands/ledger.js';
 import { registerCheckCommands } from './commands/check.js';
 import { registerEvalCommands } from './commands/eval.js';
 import { registerHelpCommand } from './commands/help.js';
+import { registerListCommand } from './commands/list.js';
+import { registerDoctorCommand } from './commands/doctor.js';
+import { registerVersionCommand } from './commands/version.js';
+import { buildRegistry } from './registry.js';
 
 const require = createRequire(import.meta.url);
 const { version } = require('../package.json') as { version: string };
@@ -21,7 +25,12 @@ export function createProgram(): Command {
   registerLedgerCommands(program);
   registerCheckCommands(program);
   registerEvalCommands(program);
-  registerHelpCommand(program);
+
+  const registry = buildRegistry(program);
+  registerListCommand(program, registry);
+  registerDoctorCommand(program, registry);
+  registerVersionCommand(program);
+  registerHelpCommand(program, registry);
 
   return program;
 }

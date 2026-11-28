@@ -47,9 +47,13 @@ export interface ObservableOptions {
   strictRoot: boolean;
   termsFile: string;
   exemptFile: string;
+  /** 规则投影目录（2026-11-28 分层改造：默认优先 `<root>/output/rules`，缺则 `<root>/rules`） */
+  rulesDir?: string;
 }
 
+// 规则文档（判定 5 的专判对象）：新布局在 `output/rules/`、旧布局在 `rules/`，两端都匹配
 const RULE_DOC_REL = 'rules/observable-criteria.md';
+const isRuleDocRel = (rel: string): boolean => rel === RULE_DOC_REL || rel.endsWith(`/${RULE_DOC_REL}`);
 const REVIEWED_FLOOR = '2026-01-01';
 
 // ── 文本工具 ──────────────────────────────────────────────────────────────
@@ -314,7 +318,8 @@ function loadExempt(file: string): ExemptEntry[] {
 export function runObservable(opts: ObservableOptions): { report: ObservableReport } {
   const { root } = opts;
   if (!existsSync(root) || !statSync(root).isDirectory()) throw new ObservableFail('P-1', `扫描根不存在或不是目录：${root}`);
-  const rulesDir = join(root, 'rules');
+  // 规则投影默认目录：新布局 `<root>/output/rules`（生成物）优先，旧布局 `<root>/rules` 兜底
+  const rulesDir = opts.rulesDir ?? (existsSync(join(root, 'output', 'rules')) ? join(root, 'output', 'rules') : join(root, 'rules'));
   const skillsDir = join(root, 'skills');
   const files = [...walkCollect(rulesDir, []), ...walkCollect(skillsDir, [])];
   const counted = walkCount(rulesDir) + walkCount(skillsDir);
@@ -367,7 +372,7 @@ export function runObservable(opts: ObservableOptions): { report: ObservableRepo
 
   for (const { abs, rel } of sorted) {
     // 规则文档另走判定 5，不参与判定 1–4
-    if (rel === RULE_DOC_REL) continue;
+    if (isRuleDocRel(rel)) continue;
     let text = fileCache.get(abs);
     if (text === undefined) {
       text = readFileSync(abs, 'utf8');
@@ -392,7 +397,7 @@ export function runObservable(opts: ObservableOptions): { report: ObservableRepo
     }
   }
 
-  const ruleDoc = sorted.find((s) => s.rel === RULE_DOC_REL);
+  const ruleDoc = sorted.find((s) => isRuleDocRel(s.rel));
   const copyProblems = ruleDoc ? ruleDocCopies(readFileSync(ruleDoc.abs, 'utf8'), data) : [];
 
   const ok = hits.length === 0 && stale.length === 0 && copyProblems.length === 0;
