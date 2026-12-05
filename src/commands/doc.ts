@@ -54,7 +54,10 @@ export const DEFAULT_CONFIG: DocConfig = {
 const CONFIG_NAME = 'doc-placement.json';
 const STAMP_FILE_RE = /^\d{14}-[a-z0-9][a-z0-9-]*\.md$/;
 const DATE_FILE_RE = /^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*\.md$/;
+// 宽松判据：只判断「有没有戳」（migrate 跳过已带戳目录用）。严格判据按 rule.stamp 分开，见下两行。
 const STAMP_DIR_RE = /^(\d{14}|\d{4}-\d{2}-\d{2})-/;
+const STAMP_DIR_STRICT_RE = /^\d{14}-[a-z0-9][a-z0-9-]*$/;
+const DATE_DIR_STRICT_RE = /^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*$/;
 const BAD_NAME_RE = /[\u3400-\u9fff\s_]/;
 const KEBAB_RE = /^[a-z0-9][a-z0-9-]*$/;
 const SINGLETON_RE = /^(README|index|overview)\.md$|^[a-z0-9-]+-index\.md$/;
@@ -221,16 +224,19 @@ export function checkTree(targetRel: string, root: string, config: DocConfig): F
     const ruleAbs = resolve(root, rule.dir);
     if (!existsSync(ruleAbs) || !statSync(ruleAbs).isDirectory()) continue;
     if (rule.layout !== 'dir-index' && rule.layout !== 'dir-fixed') continue;
+    if (rule.stamp === 'free') continue;
+    const dirRe = rule.stamp === 'date' ? DATE_DIR_STRICT_RE : STAMP_DIR_STRICT_RE;
     for (const e of readdirSync(ruleAbs, { withFileTypes: true })) {
       if (!e.isDirectory() || e.isSymbolicLink()) continue;
       const childRel = `${ruleRel}/${e.name}`;
-      if (!STAMP_DIR_RE.test(e.name)) {
+      if (!dirRe.test(e.name)) {
         const at = stampOf(join(ruleAbs, e.name));
+        const bare = e.name.replace(STAMP_DIR_RE, '');
         findings.push({
           rel: `${childRel}/`,
           kind: 'dir-stamp',
-          expect: rule.stamp === 'date' ? 'YYYY-MM-DD-<主题>/' : 'YYYYMMDDHHmmss-<主题>/',
-          suggest: `${rule.stamp === 'date' ? fmtDate(at) : fmt14(at)}-${e.name}/`,
+          expect: rule.stamp === 'date' ? 'YYYY-MM-DD-<kebab-主题>/' : 'YYYYMMDDHHmmss-<kebab-主题>/',
+          suggest: `${rule.stamp === 'date' ? fmtDate(at) : fmt14(at)}-${bare}/`,
         });
         continue;
       }
@@ -252,11 +258,14 @@ export function newDoc(opts: { root: string; config: DocConfig; dir: string; top
   if (!KEBAB_RE.test(topic) || BAD_NAME_RE.test(topic)) {
     return { code: 2, out: [], err: [`主题名必须是 kebab-case 英文短名：${topic}`] };
   }
+  if (template && !existsSync(resolve(root, template))) {
+    return { code: 2, out: [], err: [`模板不存在：${template}`] };
+  }
   const rule = findRule(config, dir);
   if (!rule) return { code: 2, out: [], err: [`目录不在配置里：${dir}`] };
   const now = new Date();
   const prefix = rule.stamp === 'datetime14' ? `${fmt14(now)}-` : rule.stamp === 'date' ? `${fmtDate(now)}-` : '';
-  const body = template && existsSync(resolve(root, template)) ? readFileSync(resolve(root, template), 'utf8') : '';
+  const body = template ? readFileSync(resolve(root, template), 'utf8') : '';
   let target: string;
   if (rule.layout === 'dir-index' || rule.layout === 'dir-fixed') {
     const folder = join(root, rule.dir, `${prefix}${topic}`);
@@ -288,7 +297,8 @@ function rewriteRefs(root: string, config: DocConfig, from: string, to: string):
   const skipFiles = (config.skipRefFiles ?? DEFAULT_CONFIG.skipRefFiles ?? []).map(globToRe);
   const skipPaths = (config.skipRefPaths ?? []).map(globToRe);
   let changed = 0;
-  for (const f of walkFiles(root, { include: /\.md$/, skipDirs: config.skipDirs ?? DEFAULT_CONFIG.skipDirs })) {
+  // 扫面与旧 doc-migrate 一致（md/mjs/json）：目录迁移会波及配置与数据面，只改 md 会留静默死链。
+  for (const f of walkFiles(root, { include: /\.(md|mjs|json)$/, skipDirs: config.skipDirs ?? DEFAULT_CONFIG.skipDirs })) {
     const rel = toPosix(relative(root, f));
     if (skipFiles.some((re) => re.test(basename(f)))) continue;
     if (skipPaths.some((re) => re.test(rel))) continue;
@@ -339,7 +349,21 @@ export function renameDoc(opts: { root: string; config: DocConfig; oldPath: stri
   }
   mkdirSync(dirname(newAbs), { recursive: true });
   renameSync(oldAbs, newAbs);
-  return { code: 0, out: [`已改名 ${oldName} → ${newName}（改写 ${changes.length} 处）`], err: [], result: { hits } };
+  const out = [`已改名 ${oldName} → ${newName}（改写 ${changes.length} 处）`];
+  // rename 只改 .md（旧口径）：其余代码 / 数据面仍有旧名时给提示，不静默留死链。
+  const leftover = walkFiles(root, { include: /\.(mjs|json|ts)$/, skipDirs: config.skipDirs ?? DEFAULT_CONFIG.skipDirs })
+    .map((f) => toPosix(relative(root, f)))
+    .filter((rel) => {
+      try {
+        return readFileSync(resolve(root, rel), 'utf8').includes(oldName);
+      } catch {
+        return false;
+      }
+    });
+  if (leftover.length > 0) {
+    out.push(`提示：${leftover.length} 个 mjs/json/ts 文件仍含旧名，需人工确认（${leftover.slice(0, 5).join(', ')}）`);
+  }
+  return { code: 0, out, err: [], result: { hits } };
 }
 
 interface MigrateTask {
@@ -358,9 +382,15 @@ export function migrateDocs(opts: { root: string; config: DocConfig; dirs: strin
       skipped.push({ rel: dir, why: '不在配置里' });
       continue;
     }
-    const abs = resolve(root, rule.dir);
+    // --dir 就是扫描根：不再悄悄扩张到 rule.dir；已是带戳目录则只提示去处理父目录。
+    const relDir = toPosix(dir).replace(/\/+$/, '');
+    if (STAMP_DIR_RE.test(basename(relDir))) {
+      skipped.push({ rel: dir, why: '已是带戳目录：迁移只处理其父目录' });
+      continue;
+    }
+    const abs = resolve(root, relDir);
     if (!existsSync(abs) || !statSync(abs).isDirectory()) {
-      skipped.push({ rel: rule.dir, why: '目录不存在' });
+      skipped.push({ rel: relDir, why: '目录不存在' });
       continue;
     }
     for (const e of readdirSync(abs, { withFileTypes: true })) {
@@ -369,32 +399,46 @@ export function migrateDocs(opts: { root: string; config: DocConfig; dirs: strin
         if (rule.layout !== 'dir-index' && rule.layout !== 'dir-fixed') continue;
         if (STAMP_DIR_RE.test(e.name)) continue;
         if (BAD_NAME_RE.test(e.name)) {
-          skipped.push({ rel: `${rule.dir}/${e.name}/`, why: '需人工起名：含中文 / 空格 / 下划线' });
+          skipped.push({ rel: `${relDir}/${e.name}/`, why: '需人工起名：含中文 / 空格 / 下划线' });
           continue;
         }
         const at = stampOf(join(abs, e.name));
         const prefix = rule.stamp === 'date' ? fmtDate(at) : fmt14(at);
-        tasks.push({ from: `${rule.dir}/${e.name}/`, to: `${rule.dir}/${prefix}-${e.name}/`, kind: 'dir' });
+        tasks.push({ from: `${relDir}/${e.name}/`, to: `${relDir}/${prefix}-${e.name}/`, kind: 'dir' });
         continue;
       }
       if (!e.isFile() || !e.name.endsWith('.md')) continue;
       if (SINGLETON_RE.test(e.name)) {
-        skipped.push({ rel: `${rule.dir}/${e.name}`, why: '单份确定版 / 索引，不进迁移' });
+        skipped.push({ rel: `${relDir}/${e.name}`, why: '单份确定版 / 索引，不进迁移' });
         continue;
       }
       if (rule.layout === 'dir-index') {
         const base = e.name.replace(/\.md$/, '');
-        const dirName = STAMP_DIR_RE.test(base) ? base : `${fmt14(stampOf(join(abs, e.name)))}-${base}`;
-        tasks.push({ from: `${rule.dir}/${e.name}`, to: `${rule.dir}/${dirName}/${rule.index ?? 'index.md'}`, kind: 'file-to-dir' });
+        // 旧实现会在这里列 skipped；静默迁会造出中文 / 大写目录名，gate 无法自愈。
+        if (BAD_NAME_RE.test(base) || !KEBAB_RE.test(base)) {
+          skipped.push({ rel: `${relDir}/${e.name}`, why: '需人工起名：含非 kebab 字符（中文 / 空格 / 下划线 / 大写）' });
+          continue;
+        }
+        const dirName = STAMP_DIR_RE.test(base)
+          ? base
+          : `${rule.stamp === 'date' ? fmtDate(stampOf(join(abs, e.name))) : fmt14(stampOf(join(abs, e.name)))}-${base}`;
+        tasks.push({ from: `${relDir}/${e.name}`, to: `${relDir}/${dirName}/${rule.index ?? 'index.md'}`, kind: 'file-to-dir' });
       } else if (rule.layout === 'file') {
         if (judgeFile(join(abs, e.name), root, config) === null) continue;
         if (BAD_NAME_RE.test(e.name)) {
-          skipped.push({ rel: `${rule.dir}/${e.name}`, why: '需人工起名：含中文 / 空格 / 下划线' });
+          skipped.push({ rel: `${relDir}/${e.name}`, why: '需人工起名：含中文 / 空格 / 下划线' });
+          continue;
+        }
+        const same = walkFiles(root, { skipDirs: config.skipDirs ?? DEFAULT_CONFIG.skipDirs })
+          .map((f) => toPosix(relative(root, f)))
+          .filter((rel) => rel !== `${relDir}/${e.name}` && basename(rel) === e.name);
+        if (same.length > 0) {
+          skipped.push({ rel: `${relDir}/${e.name}`, why: `仓库内有 ${same.length} 个同名文件，按文件名匹配会改错引用` });
           continue;
         }
         const at = stampOf(join(abs, e.name));
         const prefix = rule.stamp === 'date' ? fmtDate(at) : fmt14(at);
-        tasks.push({ from: `${rule.dir}/${e.name}`, to: `${rule.dir}/${prefix}-${e.name}`, kind: 'file' });
+        tasks.push({ from: `${relDir}/${e.name}`, to: `${relDir}/${prefix}-${e.name}`, kind: 'file' });
       }
     }
   }

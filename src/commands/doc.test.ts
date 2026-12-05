@@ -49,4 +49,59 @@ describe('scs doc', () => {
     const r = newDoc({ root, config: DEFAULT_CONFIG, dir: 'docs/prd', topic: '中文' });
     expect(r.code).toBe(2);
   });
+
+  it('migrate 回写 .json 里的旧路径', () => {
+    const root = repo();
+    writeFileSync(join(root, 'docs/prd/20260101000000-old.md'), '# old\n', 'utf8');
+    writeFileSync(join(root, 'refs.json'), '{"p":"docs/prd/20260101000000-old.md"}\n', 'utf8');
+    const r = migrateDocs({ root, config: DEFAULT_CONFIG, dirs: ['docs/prd'], apply: true });
+    expect(r.code).toBe(0);
+    expect(readFileSync(join(root, 'refs.json'), 'utf8')).toContain('docs/prd/20260101000000-old/index.md');
+  });
+
+  it('migrate 把中文文件名列为需人工起名', () => {
+    const root = repo();
+    writeFileSync(join(root, 'docs/prd/中文主题.md'), '# x\n', 'utf8');
+    const r = migrateDocs({ root, config: DEFAULT_CONFIG, dirs: ['docs/prd'], apply: false });
+    expect(r.code).toBe(0);
+    const result = r.result as { tasks: unknown[]; skipped: { why: string }[] };
+    expect(result.tasks.length).toBe(0);
+    expect(result.skipped.some((s) => s.why.includes('需人工起名'))).toBe(true);
+  });
+
+  it('tree 抓出日期格式戳的 prd 目录', () => {
+    const root = repo();
+    mkdirSync(join(root, 'docs/prd/2026-12-05-x'), { recursive: true });
+    writeFileSync(join(root, 'docs/prd/2026-12-05-x/index.md'), '# x\n', 'utf8');
+    const findings = checkTree('docs/prd', root, DEFAULT_CONFIG);
+    expect(findings.some((f) => f.kind === 'dir-stamp')).toBe(true);
+  });
+
+  it('migrate file 布局遇同名文件转 skipped', () => {
+    const root = repo();
+    writeFileSync(join(root, 'docs/handoffs/loose.md'), '# h\n', 'utf8');
+    writeFileSync(join(root, 'docs/prd/loose.md'), '# p\n', 'utf8');
+    const r = migrateDocs({ root, config: DEFAULT_CONFIG, dirs: ['docs/handoffs'], apply: false });
+    const result = r.result as { tasks: unknown[]; skipped: { rel: string; why: string }[] };
+    expect(result.tasks.length).toBe(0);
+    expect(result.skipped.some((s) => s.rel === 'docs/handoffs/loose.md' && s.why.includes('同名文件'))).toBe(true);
+  });
+
+  it('new 的模板不存在时报错', () => {
+    const root = repo();
+    const r = newDoc({ root, config: DEFAULT_CONFIG, dir: 'docs/prd', topic: 'my-topic', template: 'nope.md' });
+    expect(r.code).toBe(2);
+    expect(r.err[0]).toContain('模板不存在');
+  });
+
+  it('migrate 不再把带戳子目录扩张成父目录', () => {
+    const root = repo();
+    mkdirSync(join(root, 'docs/prd/20260101000000-one'), { recursive: true });
+    writeFileSync(join(root, 'docs/prd/20260101000000-one/index.md'), '# one\n', 'utf8');
+    writeFileSync(join(root, 'docs/prd/loose.md'), '# loose\n', 'utf8');
+    const r = migrateDocs({ root, config: DEFAULT_CONFIG, dirs: ['docs/prd/20260101000000-one'], apply: false });
+    const result = r.result as { tasks: unknown[]; skipped: { why: string }[] };
+    expect(result.tasks.length).toBe(0);
+    expect(result.skipped.some((s) => s.why.includes('已是带戳目录'))).toBe(true);
+  });
 });
