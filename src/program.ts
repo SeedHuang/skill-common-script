@@ -3,6 +3,7 @@ import { Command } from 'commander';
 import { registerTimeCommand } from './commands/time.js';
 import { registerLedgerCommands } from './commands/ledger.js';
 import { registerCheckCommands } from './commands/check.js';
+import { registerDocCommands } from './commands/doc.js';
 import { registerEvalCommands } from './commands/eval.js';
 import { registerHelpCommand } from './commands/help.js';
 import { registerListCommand } from './commands/list.js';
@@ -24,6 +25,7 @@ export function createProgram(): Command {
   registerTimeCommand(program);
   registerLedgerCommands(program);
   registerCheckCommands(program);
+  registerDocCommands(program);
   registerEvalCommands(program);
 
   const registry = buildRegistry(program);

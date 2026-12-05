@@ -76,6 +76,42 @@ const META: Record<string, Meta> = {
     examples: ['scs measure text --text "..." --json'],
     sideEffects: 'read',
   },
+  'doc init': {
+    returns: { type: 'json' },
+    exitCodes: { 0: '成功', 1: '配置已存在', 2: '用法或写入错' },
+    examples: ['scs doc init --root <项目根>', 'scs doc init --root <项目根> --force'],
+    sideEffects: 'write',
+  },
+  'doc name': {
+    returns: { type: 'json' },
+    exitCodes: { 0: '通过', 1: '有不合格项', 2: '用法或输入错' },
+    examples: ['scs doc name --check docs', 'scs doc name --suggest --dir docs/prd --name my-topic'],
+    sideEffects: 'read',
+  },
+  'doc new': {
+    returns: { type: 'json' },
+    exitCodes: { 0: '成功', 1: '目标已存在', 2: '用法或输入错' },
+    examples: ['scs doc new --dir docs/prd --topic my-topic --template <模板>'],
+    sideEffects: 'write',
+  },
+  'doc tree': {
+    returns: { type: 'json' },
+    exitCodes: { 0: '通过', 1: '有不合格项', 2: '用法或输入错' },
+    examples: ['scs doc tree --dir docs/prd --require-index'],
+    sideEffects: 'read',
+  },
+  'doc rename': {
+    returns: { type: 'json' },
+    exitCodes: { 0: '成功（dry-run 也算）', 1: '有同名冲突', 2: '用法或输入错' },
+    examples: ['scs doc rename docs/prd/a.md docs/prd/b.md', 'scs doc rename docs/prd/a.md docs/prd/b.md --apply'],
+    sideEffects: 'write',
+  },
+  'doc migrate': {
+    returns: { type: 'json' },
+    exitCodes: { 0: '成功（dry-run 也算）', 1: '有冲突', 2: '用法或输入错' },
+    examples: ['scs doc migrate --dir docs/prd', 'scs doc migrate --dir docs/prd --apply'],
+    sideEffects: 'write',
+  },
 };
 
 const SKIP = new Set(['help', 'list', 'doctor', 'version']);
