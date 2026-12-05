@@ -94,6 +94,16 @@ describe('scs doc', () => {
     expect(r.err[0]).toContain('模板不存在');
   });
 
+  it('tree 校验指定的具体 PRD 目录', () => {
+    const root = repo();
+    mkdirSync(join(root, 'docs/prd/2026-12-05-bad'), { recursive: true });
+    writeFileSync(join(root, 'docs/prd/2026-12-05-bad/index.md'), '# b\n', 'utf8');
+    expect(checkTree('docs/prd/2026-12-05-bad', root, DEFAULT_CONFIG).some((f) => f.kind === 'dir-stamp')).toBe(true);
+
+    mkdirSync(join(root, 'docs/prd/20260101000000-no-index'), { recursive: true });
+    expect(checkTree('docs/prd/20260101000000-no-index', root, DEFAULT_CONFIG).some((f) => f.kind === 'dir-missing-file')).toBe(true);
+  });
+
   it('migrate 不再把带戳子目录扩张成父目录', () => {
     const root = repo();
     mkdirSync(join(root, 'docs/prd/20260101000000-one'), { recursive: true });

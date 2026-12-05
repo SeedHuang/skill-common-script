@@ -218,6 +218,29 @@ export function checkTree(targetRel: string, root: string, config: DocConfig): F
     return [{ rel: toPosix(targetRel), kind: 'missing', expect: '目录存在' }];
   }
   const tRel = toPosix(relative(root, target));
+  // target 本身就是规则下的具体文档目录时也要校验它自己，否则 `tree --dir <某个 PRD 目录>` 等于空跑。
+  if (tRel !== '') {
+    const owner = findRule(config, tRel);
+    const ownerRel = owner ? toPosix(owner.dir).replace(/\/+$/, '') : '';
+    if (owner && owner.layout !== 'free' && owner.stamp !== 'free' && ownerRel !== tRel) {
+      const dirRe = owner.stamp === 'date' ? DATE_DIR_STRICT_RE : STAMP_DIR_STRICT_RE;
+      const name = basename(tRel);
+      if (!dirRe.test(name)) {
+        const at = stampOf(target);
+        findings.push({
+          rel: `${tRel}/`,
+          kind: 'dir-stamp',
+          expect: owner.stamp === 'date' ? 'YYYY-MM-DD-<kebab-主题>/' : 'YYYYMMDDHHmmss-<kebab-主题>/',
+          suggest: `${owner.stamp === 'date' ? fmtDate(at) : fmt14(at)}-${name.replace(STAMP_DIR_RE, '')}/`,
+        });
+      } else {
+        const need = owner.layout === 'dir-index' ? (owner.index ?? 'index.md') : owner.file;
+        if (need && !existsSync(join(target, need))) {
+          findings.push({ rel: `${tRel}/${need}`, kind: 'dir-missing-file', expect: `目录内必须有 ${need}` });
+        }
+      }
+    }
+  }
   for (const rule of config.rules) {
     const ruleRel = toPosix(rule.dir);
     if (!(tRel === '' || ruleRel === tRel || ruleRel.startsWith(`${tRel}/`))) continue;
@@ -343,12 +366,30 @@ export function renameDoc(opts: { root: string; config: DocConfig; oldPath: stri
       result: { hits },
     };
   }
-  for (const rel of [...new Set(changes.map((h) => h.file))]) {
-    const abs = resolve(root, rel);
-    writeFileSync(abs, readFileSync(abs, 'utf8').split(oldName).join(newName), 'utf8');
-  }
+  const touched = [...new Set(changes.map((h) => h.file))];
+  const rewrite = (from: string, to: string): void => {
+    for (const rel of touched) {
+      const abs = resolve(root, rel);
+      writeFileSync(abs, readFileSync(abs, 'utf8').split(from).join(to), 'utf8');
+    }
+  };
   mkdirSync(dirname(newAbs), { recursive: true });
-  renameSync(oldAbs, newAbs);
+  try {
+    // 先改名、后回写；回写失败把名字改回去，避免「引用已改、文件未动」。
+    renameSync(oldAbs, newAbs);
+  } catch (e) {
+    return { code: 2, out: [], err: [`改名失败：${e instanceof Error ? e.message : String(e)}`] };
+  }
+  try {
+    rewrite(oldName, newName);
+  } catch (e) {
+    try {
+      renameSync(newAbs, oldAbs);
+    } catch {
+      // 回滚也失败：保持现状交人工，不掩盖首个错误
+    }
+    return { code: 2, out: [], err: [`回写失败：${e instanceof Error ? e.message : String(e)}`] };
+  }
   const out = [`已改名 ${oldName} → ${newName}（改写 ${changes.length} 处）`];
   // rename 只改 .md（旧口径）：其余代码 / 数据面仍有旧名时给提示，不静默留死链。
   const leftover = walkFiles(root, { include: /\.(mjs|json|ts)$/, skipDirs: config.skipDirs ?? DEFAULT_CONFIG.skipDirs })
@@ -458,16 +499,25 @@ export function migrateDocs(opts: { root: string; config: DocConfig; dirs: strin
       conflicts.push({ rel: t.to, why: '目标已存在' });
       continue;
     }
-    if (t.kind === 'dir') {
-      rewriteRefs(root, config, t.from, t.to);
+    const refFrom = t.kind === 'file' ? basename(t.from) : t.from;
+    const refTo = t.kind === 'file' ? basename(t.to) : t.to;
+    try {
+      // 先改名、后回写：改名失败时文件原封不动；回写失败再把名字改回去，避免「引用已改、文件未动」。
+      if (t.kind === 'file-to-dir') mkdirSync(dirname(toAbs), { recursive: true });
       renameSync(resolve(root, t.from), toAbs);
-    } else if (t.kind === 'file') {
-      rewriteRefs(root, config, basename(t.from), basename(t.to));
-      renameSync(resolve(root, t.from), toAbs);
-    } else {
-      rewriteRefs(root, config, t.from, t.to);
-      mkdirSync(dirname(toAbs), { recursive: true });
-      renameSync(resolve(root, t.from), toAbs);
+    } catch (e) {
+      conflicts.push({ rel: t.to, why: `改名失败：${e instanceof Error ? e.message : String(e)}` });
+      continue;
+    }
+    try {
+      rewriteRefs(root, config, refFrom, refTo);
+    } catch (e) {
+      try {
+        renameSync(toAbs, resolve(root, t.from));
+      } catch {
+        // 回滚也失败：保持现状交人工，不掩盖首个错误
+      }
+      conflicts.push({ rel: t.to, why: `回写失败：${e instanceof Error ? e.message : String(e)}` });
     }
   }
   const allSkipped = [...skipped, ...conflicts];

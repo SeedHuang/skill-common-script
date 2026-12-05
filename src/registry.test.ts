@@ -16,7 +16,7 @@ describe('scs registry', () => {
     const output = captureLog();
     await createProgram().parseAsync(['node', 'scs', 'list', '--json']);
     const groups = JSON.parse(output()) as Array<{ name: string; count: number }>;
-    expect(groups.map((g) => g.name)).toEqual(['check', 'common', 'eval', 'ledger', 'measure']);
+    expect(groups.map((g) => g.name)).toEqual(['check', 'common', 'doc', 'eval', 'ledger', 'measure']);
 
     vi.restoreAllMocks();
     const second = captureLog();
@@ -24,6 +24,12 @@ describe('scs registry', () => {
     const commands = JSON.parse(second()) as Array<{ name: string }>;
     expect(commands.map((c) => c.name)).toContain('observable');
     expect(commands.map((c) => c.name)).toContain('criteria-engine');
+
+    vi.restoreAllMocks();
+    const third = captureLog();
+    await createProgram().parseAsync(['node', 'scs', 'list', 'doc', '--json']);
+    const docCommands = JSON.parse(third()) as Array<{ name: string }>;
+    expect(docCommands.map((c) => c.name).sort()).toEqual(['init', 'migrate', 'name', 'new', 'rename', 'tree']);
   });
 
   it('returns the command spec through help --json', async () => {
