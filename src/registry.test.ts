@@ -40,6 +40,36 @@ describe('scs registry', () => {
     expect(entry.params.map((p) => p.name)).toContain('root');
   });
 
+  it('returns the command spec through help --json for a top-level command', async () => {
+    const output = captureLog();
+    await createProgram().parseAsync(['node', 'scs', 'help', 'time', '--json']);
+    const entry = JSON.parse(output()) as {
+      group: string;
+      name: string;
+      spec: { group: string; name: string };
+    };
+    expect(entry.group).toBe('common');
+    expect(entry.name).toBe('time');
+    expect(entry.spec.name).toBe('time');
+  });
+
+  it('help --json still resolves by group/name (common time)', async () => {
+    const output = captureLog();
+    await createProgram().parseAsync(['node', 'scs', 'help', 'common', 'time', '--json']);
+    const entry = JSON.parse(output()) as { group: string; name: string };
+    expect(entry.group).toBe('common');
+    expect(entry.name).toBe('time');
+  });
+
+  it('list unknown group --json emits a USAGE envelope', async () => {
+    const output = captureLog();
+    await createProgram().parseAsync(['node', 'scs', 'list', 'nope', '--json']);
+    const env = JSON.parse(output()) as { ok: boolean; code: string };
+    expect(env.ok).toBe(false);
+    expect(env.code).toBe('USAGE');
+    expect(process.exitCode).toBe(2);
+  });
+
   it('doctor validates self-description completeness', async () => {
     const output = captureLog();
     await createProgram().parseAsync(['node', 'scs', 'doctor']);

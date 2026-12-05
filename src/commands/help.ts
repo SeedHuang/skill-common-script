@@ -93,17 +93,27 @@ export function renderHelp(program: Command, path: string[] = []): string {
   return out.join('\n');
 }
 
+/** 在 registry 中按命令路径（优先）或 group/name 定位条目；让 `help time --json` 与 `help check observable --json` 都可解析 */
+function resolveRegistryEntry(registry: RegistryCommand[], path: string[]): RegistryCommand | undefined {
+  const pathEqual = (a: string[], b: string[]): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
+  return (
+    registry.find((r) => pathEqual(r.path, path)) ??
+    (path.length === 2 ? registry.find((r) => r.group === path[0] && r.name === path[1]) : undefined)
+  );
+}
+
 export function registerHelpCommand(program: Command, registry: RegistryCommand[] = []): void {
   program
     .command('help [command...]')
     .description('查看全部脚本的详细用法，可按路径查看单个命令')
-    .option('--json', '以 JSON 输出命令 spec（group + func 两级）', false)
+    .option('--json', '以 JSON 输出命令 spec（按命令路径或 group/name）', false)
     .action((names: string[] | undefined, options: { json?: boolean }) => {
       const path = names ?? [];
-      if (options.json && path.length === 2) {
-        const entry = registry.find((r) => r.group === path[0] && r.name === path[1]);
+      if (options.json && path.length > 0) {
+        const entry = resolveRegistryEntry(registry, path);
         if (!entry) {
           console.error(`未知命令：${path.join(' ')}`);
+          console.error(`运行 ${program.name()} help 查看全部脚本`);
           process.exitCode = 1;
           return;
         }

@@ -1,5 +1,6 @@
 import type { Command } from 'commander';
 import type { RegistryCommand } from '../registry.js';
+import { jsonEnvelope } from './json-envelope.js';
 
 /** 三级 help 的第一/二级：scs list [group]。 */
 export function registerListCommand(program: Command, registry: RegistryCommand[]): void {
@@ -27,7 +28,12 @@ export function registerListCommand(program: Command, registry: RegistryCommand[
         .filter((r) => r.group === group)
         .sort((a, b) => a.name.localeCompare(b.name));
       if (rows.length === 0) {
-        console.error(`未知 group：${group}`);
+        const message = `未知 group：${group}`;
+        if (options.json) {
+          console.log(jsonEnvelope(2, null, [message]));
+        } else {
+          console.error(message);
+        }
         process.exitCode = 2;
         return;
       }
