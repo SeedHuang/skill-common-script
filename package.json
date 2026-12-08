@@ -1,6 +1,6 @@
 {
   "name": "skill-common-script",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "常用脚本 CLI 工具",
   "type": "module",
   "bin": {
@@ -21,6 +21,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@ai-ecoverse/wasi-ripgrep": "16.0.0-1",
     "commander": "^15.1.0",
     "inquirer": "^14.2.5",
     "retro-skills-utils": "file:../retro-skills-utils"
