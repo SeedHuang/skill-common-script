@@ -86,7 +86,7 @@ const META: Record<string, Meta> = {
     examples: [
       'scs search "npm run check" --root src/commands/__fixtures__/search',
       'scs search "TODO" --root . --json --limit 20',
-      'scs search "foo" --root . --out out.ndjson',
+      'scs search "foo" --root . --out ../out.ndjson',
     ],
     sideEffects: 'read',
   },
