@@ -1,6 +1,7 @@
 # scs search 通用搜索命令（PRD）
 
-> **状态**：草案（待评审）
+> **状态**：已定稿
+> **定稿**：2026-12-08（用户确认，designing-testcase-first 代签）
 > **创建**：2026-12-08 21:08:29
 > **来源**：用户原话「你能够在D:\Seed\skill-common-script 中 仅将添加这个通用搜索命令的写进这个项目的prd吗？而且我认为你可以参照ripgrep设计一些比较高频的通用的命令放出来」
 > **适用范围**：D:\Seed\skill-common-script 仓库；src/commands、src/program.ts、src/registry.ts、README.md
