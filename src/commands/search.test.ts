@@ -227,6 +227,97 @@ describe('scs search 文本输出', () => {
   });
 });
 
+describe('分页与摘要的 CLI 语义', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+  });
+
+  function captureLog(): () => string {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    return () => log.mock.calls.map((call) => call.join(' ')).join('\n');
+  }
+
+  async function run(args: string[]): Promise<string[]> {
+    const output = captureLog();
+    await createProgram().parseAsync(['node', 'scs', 'search', 'npm run check', '--root', FIXTURE, ...args]);
+    return output().split('\n');
+  }
+
+  it('--limit 1 时首行 truncated=true next_offset=1，只输出一条命中', async () => {
+    const lines = await run(['--limit', '1']);
+    expect(lines[0]).toBe('# scs-search total=5 shown=1 truncated=true next_offset=1');
+    expect(lines.slice(1)).toEqual(['a.md:2:npm run check 是校验入口']);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('--limit 0 且 total>0 时 shown=0、truncated=true、next_offset=0，退出码 0', async () => {
+    const lines = await run(['--limit', '0']);
+    expect(lines[0]).toBe('# scs-search total=5 shown=0 truncated=true next_offset=0');
+    expect(lines.slice(1)).toEqual([]);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('--limit 大于总数时不截断且 next_offset 为 -', async () => {
+    const lines = await run(['--limit', '100']);
+    expect(lines[0]).toBe('# scs-search total=5 shown=5 truncated=false next_offset=-');
+    expect(lines.slice(1)).toHaveLength(5);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('--offset 超过总数时窗口为空、next_offset 为 -，退出码按 total>0 判 0', async () => {
+    const lines = await run(['--offset', '100']);
+    expect(lines[0]).toBe('# scs-search total=5 shown=0 truncated=false next_offset=-');
+    expect(lines.slice(1)).toEqual([]);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('--offset 1 --limit 1 取排序后第二条', async () => {
+    const lines = await run(['--offset', '1', '--limit', '1']);
+    expect(lines[0]).toBe('# scs-search total=5 shown=1 truncated=true next_offset=2');
+    expect(lines.slice(1)).toEqual(['b.md:1:npm run check 也出现在 b']);
+  });
+
+  it('三页拼接不重不漏', async () => {
+    const pages: string[][] = [];
+    for (const offset of ['0', '2', '4']) {
+      const lines = await run(['--offset', offset, '--limit', '2']);
+      pages.push(lines.slice(1));
+      vi.restoreAllMocks();
+      process.exitCode = undefined;
+    }
+    expect(pages.flat()).toEqual([
+      'a.md:2:npm run check 是校验入口',
+      'b.md:1:npm run check 也出现在 b',
+      'c.test.md:1:npm run check 测试文件第一处',
+      'c.test.md:2:npm run check 测试文件第二处',
+      'd.ts:1:npm run check ts 文件',
+    ]);
+  });
+
+  it('--json 下 --limit 0：matches 为空、next_offset 为 0', async () => {
+    const output = captureLog();
+    await createProgram().parseAsync([
+      'node',
+      'scs',
+      'search',
+      'npm run check',
+      '--root',
+      FIXTURE,
+      '--limit',
+      '0',
+      '--json',
+    ]);
+    const env = JSON.parse(output());
+    expect(env.data.total).toBe(5);
+    expect(env.data.shown).toBe(0);
+    expect(env.data.truncated).toBe(true);
+    expect(env.data.next_offset).toBe(0);
+    expect(env.data.matches).toEqual([]);
+    expect(process.exitCode).toBe(0);
+  });
+});
+
 describe('parseCount', () => {
   it('只接受 >= 0 的整数', () => {
     expect(parseCount('0')).toBe(0);
