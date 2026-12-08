@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProgram } from '../program.js';
 import { DT_DIRECTORY, DT_REGULAR_FILE, DT_SYMBOLIC_LINK, direntsOf, resolveInPreopen } from './rg-wasi-runner.js';
+import { jsonEnvelope } from './json-envelope.js';
 import { paginate, parseCount, renderSummary, renderText, runSearch, toEnvelope, type Match, type SearchInput } from './search.js';
 
 const M: Match[] = [
@@ -56,11 +57,18 @@ describe('paginate', () => {
     expect(p.next_offset).toBe(1);
   });
 
-  it('limit 0 时 shown 为 0、next_offset 为 0', () => {
+  it('limit 0 时 shown 为 0、next_offset 回落到当前 offset', () => {
     const p = paginate(M, 0, 0);
     expect(p.shown).toBe(0);
     expect(p.truncated).toBe(true);
     expect(p.next_offset).toBe(0);
+
+    // 不消费窗口：翻页指针不能倒退到 0
+    const shifted = paginate(M, 0, 3);
+    expect(shifted.window).toHaveLength(0);
+    expect(shifted.shown).toBe(0);
+    expect(shifted.truncated).toBe(true);
+    expect(shifted.next_offset).toBe(3);
   });
 
   it('limit 大于总数时不截断且 next_offset 为 null', () => {
@@ -204,6 +212,16 @@ describe('scs search 文本输出', () => {
     expect(error).toHaveBeenCalled();
   });
 
+  it('--root 不存在时退出码 2，文案指向根目录而不是引擎 ENOENT', async () => {
+    const output = captureLog();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const missing = join(tmpdir(), 'scs-no-such-root-scs-search');
+    await createProgram().parseAsync(['node', 'scs', 'search', 'npm run check', '--root', missing]);
+    expect(process.exitCode).toBe(2);
+    expect(output()).toBe('');
+    expect(error.mock.calls.flat().join(' ')).toContain('根目录不存在或不可读');
+  });
+
   it('同一 fixture 连续两次运行 stdout 逐字节相同', async () => {
     const first = captureLog();
     await createProgram().parseAsync(['node', 'scs', 'search', 'npm run check', '--root', FIXTURE]);
@@ -264,6 +282,13 @@ describe('分页与摘要的 CLI 语义', () => {
   it('--limit 0 且 total>0 时 shown=0、truncated=true、next_offset=0，退出码 0', async () => {
     const lines = await run(['--limit', '0']);
     expect(lines[0]).toBe('# scs-search total=5 shown=0 truncated=true next_offset=0');
+    expect(lines.slice(1)).toEqual([]);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('--limit 0 --offset 3 时 next_offset 回落到 3，不倒退到 0', async () => {
+    const lines = await run(['--limit', '0', '--offset', '3']);
+    expect(lines[0]).toBe('# scs-search total=5 shown=0 truncated=true next_offset=3');
     expect(lines.slice(1)).toEqual([]);
     expect(process.exitCode).toBe(0);
   });
@@ -342,7 +367,7 @@ describe('parseCount', () => {
 describe('toEnvelope', () => {
   it('有命中时 code 为 OK，data 六字段齐', () => {
     const r = { matches: M, files: [{ path: 'a.md', count: 1 }], total: 5, shown: 5, truncated: false, next_offset: null };
-    const j = toEnvelope(r);
+    const j = JSON.parse(toEnvelope(r));
     expect(j.ok).toBe(true);
     expect(j.code).toBe('OK');
     expect(Object.keys(j.data).sort()).toEqual(['files', 'matches', 'next_offset', 'shown', 'total', 'truncated']);
@@ -350,7 +375,15 @@ describe('toEnvelope', () => {
 
   it('零命中时 code 为 NO_MATCH', () => {
     const r = { matches: [], files: [], total: 0, shown: 0, truncated: false, next_offset: null };
-    expect(toEnvelope(r).code).toBe('NO_MATCH');
+    expect(JSON.parse(toEnvelope(r)).code).toBe('NO_MATCH');
+  });
+
+  it('成功路径与失败路径同形：序列化交给 jsonEnvelope（2 空格缩进）', () => {
+    const r = { matches: M, files: [], total: 5, shown: 5, truncated: false, next_offset: null };
+    const text = toEnvelope(r);
+    expect(text).toBe(jsonEnvelope(0, r));
+    expect(text.startsWith('{\n  "ok": true')).toBe(true);
+    expect(JSON.parse(text).warnings).toEqual([]);
   });
 });
 
@@ -568,6 +601,8 @@ describe('--out NDJSON', () => {
     expect(env.data.next_offset).toBeNull();
     expect(env.data.out).toBe(target);
     expect(process.exitCode).toBe(0);
+    // 暂存文件（随机名 .o.ndjson.<uuid>.ndjson.tmp）必须已改名，不留残渣
+    expect(readdirSync(tmp)).toEqual(['o.ndjson']);
   });
 
   it('文本模式只回一行摘要，并追加 out=', async () => {
@@ -625,6 +660,42 @@ describe('--out NDJSON', () => {
     await run(['--out', join(blocker, 'o.ndjson')]);
     expect(process.exitCode).toBe(2);
     expect(readFileSync(blocker, 'utf8')).toBe('keep');
+  });
+
+  it('目标落在 --root 之内时退出码 2，且不写任何文件', async () => {
+    const output = captureLog();
+    const root = join(tmp, 'root');
+    mkdirSync(root);
+    writeFileSync(join(root, 'a.md'), 'npm run check 根内\n');
+    const target = join(root, 'o.ndjson');
+    await createProgram().parseAsync([
+      'node',
+      'scs',
+      'search',
+      'npm run check',
+      '--root',
+      root,
+      '--out',
+      target,
+      '--json',
+    ]);
+    expect(process.exitCode).toBe(2);
+    expect(existsSync(target)).toBe(false);
+    const env = JSON.parse(output());
+    expect(env.code).toBe('USAGE');
+    expect(env.errors[0].message).toContain('--out');
+  });
+
+  it('目标已存在时退出码 2，且不覆盖原内容', async () => {
+    const output = captureLog();
+    const target = join(tmp, 'o.ndjson');
+    writeFileSync(target, 'keep\n');
+    await run(['--out', target, '--json']);
+    expect(process.exitCode).toBe(2);
+    expect(readFileSync(target, 'utf8')).toBe('keep\n');
+    const env = JSON.parse(output());
+    expect(env.code).toBe('USAGE');
+    expect(env.errors[0].message).toContain('不覆盖');
   });
 
   it('--json 不给时错误走 stderr，stdout 为空', async () => {
@@ -747,6 +818,17 @@ describe('--files-only', () => {
     expect(env.data.truncated).toBe(false);
     expect(env.data.next_offset).toBeNull();
     expect(env.data.out).toBe(target);
+    expect(readFileSync(target, 'utf8').split('\n').filter((line) => line !== '')).toHaveLength(5);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('--out 不带 --json 时不再因 --files-only 报错，按 --out 成功', async () => {
+    const output = captureLog();
+    const target = join(tmp, 'o.ndjson');
+    await run(['--files-only', '--out', target]);
+    expect(output().split('\n')).toEqual([
+      `# scs-search total=5 shown=0 truncated=false next_offset=- out=${target}`,
+    ]);
     expect(readFileSync(target, 'utf8').split('\n').filter((line) => line !== '')).toHaveLength(5);
     expect(process.exitCode).toBe(0);
   });
@@ -1006,5 +1088,27 @@ describe('runner 的 dirent / preopen 沙箱', () => {
     expect(resolveInPreopen(FIXTURE, '../x')).toBeNull();
     expect(resolveInPreopen(FIXTURE, 'ignored/../../x')).toBeNull();
     if (process.platform === 'win32') expect(resolveInPreopen(FIXTURE, 'D:/Windows')).toBeNull();
+  });
+
+  it('resolveInPreopen 拦下根内指向外部的 junction', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'scs-preopen-link-'));
+    try {
+      const root = join(tmp, 'root');
+      const outside = join(tmp, 'outside');
+      mkdirSync(root);
+      mkdirSync(outside);
+      writeFileSync(join(outside, 'secret.md'), '根外机密\n');
+      writeFileSync(join(root, 'ok.md'), '根内文件\n');
+      symlinkSync(outside, join(root, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+
+      // 字符串上还在 root 里，真实路径已经出去了
+      expect(resolveInPreopen(root, 'link/secret.md')).toBeNull();
+      // 根内普通文件照常放行
+      expect(resolveInPreopen(root, 'ok.md')).toBe(join(root, 'ok.md'));
+      // 目标不存在时无法 realpath：退化为字符串校验，不报错
+      expect(resolveInPreopen(root, 'missing.md')).toBe(join(root, 'missing.md'));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

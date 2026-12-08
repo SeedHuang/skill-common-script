@@ -79,7 +79,8 @@ const META: Record<string, Meta> = {
   search: {
     returns: {
       type: 'json',
-      example: '{"matches":[],"files":[],"total":0,"shown":0,"truncated":false,"next_offset":null}',
+      example:
+        '{"ok":true,"code":"OK","data":{"matches":[],"files":[],"total":0,"shown":0,"truncated":false,"next_offset":null},"warnings":[]}',
     },
     exitCodes: { 0: '有命中', 1: '无命中', 2: '用法或读取错误' },
     examples: [

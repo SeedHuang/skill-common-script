@@ -201,6 +201,20 @@ scs ledger numbers ./docs/reviews/round-1
 | 1 | 有 FAIL |
 | 2 | 目录不存在、缺 `progress.md`、未传目录 |
 
+## scs search
+
+```bash
+scs search "npm run check" --root src/commands/__fixtures__/search
+scs search "TODO" --root . --json --limit 20
+scs search "foo" --root . --out ../out.ndjson
+```
+
+限制：
+
+- `--out` 不能指向被搜目录（`--root`）之内，也不覆盖已存在的文件（两种情形都 exit 2）——产物落在被搜目录里会被下一次搜索当成输入，也破坏本命令的只读承诺。
+- `--path` / `--include` / `--exclude` 是变长选项，`<pattern>` 要写在它们前面（`scs search --include "*.md" foo` 会把 `foo` 吃成 glob 值）。
+- 祖先目录的 `.gitignore` 不会生效；需要祖先规则时把 `--root` 指到仓库根。
+
 ## 开发
 
 ```bash

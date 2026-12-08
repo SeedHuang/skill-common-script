@@ -147,7 +147,7 @@
 - `--files-only`：`data.files` 为窗口内的 `[{ path, count }]`，`total` 是文件数，分页针对文件列表；`matches` 为空。
 - `--out <file>`：文件写全量 NDJSON，每行 `{ path, line, column, text }`；stdout 只回摘要，`matches` 为空，`shown=0`，`truncated=false`，`next_offset=null`，摘要里带 `out` 路径。
 
-`--limit 0`：只回摘要，`matches` 为空，`shown=0`，`truncated` 为 `total > 0`，`next_offset=0`。用于先取计数、再决定是否翻页。
+`--limit 0`：只回摘要，`matches` 为空，`shown=0`，`truncated` 为 `total > 0`，`next_offset` 等于当前 `--offset`（`--limit 0 --offset 3` 给 3，即拿同一个 offset 再来一次）。用于先取计数、再决定是否翻页。
 
 字段细节：
 

@@ -105,7 +105,17 @@ function runRg(root: string, args: string[]): Promise<RgRun> {
       // runner 的诊断（含 fd_readdir 原生探测结论）默认静默，只在 SCS_RG_DEBUG 打开时透出。
       if (debugEnabled) process.stderr.write(chunk);
     });
-    child.on('error', fail);
+    // spawn 失败（找不到 node、runner 脚本不存在、cwd 不可用）也走 'error'；
+    // ENOENT 原样抛出会变成「spawn node ENOENT」，看不出是引擎没起来。
+    child.on('error', (error: Error & { code?: string }) => {
+      fail(
+        new Error(
+          error.code === 'ENOENT'
+            ? `引擎进程启动失败：找不到可执行文件或 runner 脚本（${runnerPath()}）`
+            : `引擎进程启动失败：${error.message}`,
+        ),
+      );
+    });
     child.on('close', (code) => done({ stdout, stderr, code: code ?? 0 }));
   });
 }

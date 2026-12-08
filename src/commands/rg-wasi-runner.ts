@@ -3,10 +3,10 @@
  * 为什么单独起一个进程：wasm 直接写宿主 fd，且 `wasi.start()` 会接管退出码，
  * 放子进程里跑才不会污染当前 CLI 进程的 stdout / 退出码。
  */
-import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { isAbsolute, relative, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WASI } from 'node:wasi';
 
 type HostFn = (...args: any[]) => number;
@@ -61,13 +61,31 @@ export function direntsOf(dir: string): Dirent[] {
  * 把 guest 相对路径解析成宿主路径，并保证不越出 preopen 根。
  * WASI 里 `/sub` 仍是 preopen 内的相对路径，所以先去掉前导 `/`；
  * 越界（`../x`、跨盘符）返回 null，由调用方转成 EPERM，不静默放行。
+ * 字符串在根内不代表真实路径也在根内：根里一个指向外部的 junction / 符号链接就能穿沙箱，
+ * 因此解析出目标后再比一次 realpath；目标不存在时无法 realpath，退化为上面的字符串校验。
  */
 export function resolveInPreopen(base: string, rel: string): string | null {
   const cleaned = rel.replace(/^\/+/, '');
   const target = resolve(base, cleaned === '' ? '.' : cleaned);
   const back = relative(base, target);
-  if (back === '') return target;
-  if (back.startsWith('..') || isAbsolute(back)) return null;
+  if (back !== '' && (back.startsWith('..') || isAbsolute(back))) return null;
+
+  let baseReal: string;
+  try {
+    baseReal = realpathSync.native(base);
+  } catch {
+    return target;
+  }
+  let targetReal: string;
+  try {
+    targetReal = realpathSync.native(target);
+  } catch {
+    // 目标（或其中一段）不存在：没有真实路径可比，按字符串校验的结论放行。
+    return target;
+  }
+  const realBack = relative(baseReal, targetReal);
+  if (realBack === '') return target;
+  if (realBack.startsWith('..') || isAbsolute(realBack)) return null;
   return target;
 }
 
@@ -203,8 +221,9 @@ interface WasmApi {
 
 /**
  * 沙箱补偿参数：把搜索根 preopen 成 `/` 之后，ripgrep 无法向上探测 `.git`，会误判「不在 git 仓库」
- * 而整体放弃 `.gitignore`（`--root` 指向仓库子目录时同样失效）。`--no-require-git` 去掉该前提，
- * 让 `.gitignore` 在 WASI 沙箱内仍然生效；`--no-ignore` 仍然可以显式关掉它。
+ * 而整体放弃 `.gitignore`。`--no-require-git` 去掉该前提，让忽略规则在 WASI 沙箱内仍然生效。
+ * 覆盖范围仅限 `--root` 自身及以下的 `.gitignore`：祖先目录的忽略规则不在沙箱里，读不到（需要时把
+ * `--root` 指到仓库根）；`--no-ignore` 仍然可以显式关掉全部忽略规则。
  */
 const SANDBOX_RG_ARGS = ['--no-require-git'];
 
@@ -248,11 +267,26 @@ async function main(): Promise<void> {
   process.exitCode = wasi.start(instance);
 }
 
-/** 直接执行才起 wasm；被测试 import 时只拿导出，不跑宿主。 */
-function invokedDirectly(): boolean {
-  const entry = process.argv[1];
+/**
+ * 直接执行才起 wasm；被测试 import 时只拿导出，不跑宿主。
+ * 入口判定必须走 realpath：ESM 的 `import.meta.url` 是真实路径，`argv[1]` 是调用路径，
+ * 经 junction / symlink 调用时字符串不等，直接比会让 runner 静默不执行。
+ * 任一侧 realpath 失败按「已执行」处理，不静默跳过。
+ * （与 `src/index.ts` 的 `isDirectInvocation` 同实现，两处都不能省。）
+ */
+export function isDirectInvocation(entry: string | undefined, moduleUrl: string): boolean {
   if (entry === undefined) return false;
-  return import.meta.url === pathToFileURL(resolve(entry)).href;
+  const realOrNull = (path: string): string | null => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return null;
+    }
+  };
+  const selfReal = realOrNull(fileURLToPath(moduleUrl));
+  const entryReal = realOrNull(resolve(entry));
+  if (selfReal === null || entryReal === null) return true;
+  return pathToFileURL(selfReal).href === pathToFileURL(entryReal).href;
 }
 
-if (invokedDirectly()) await main();
+if (isDirectInvocation(process.argv[1], import.meta.url)) await main();

@@ -1,6 +1,7 @@
 import type { Command } from 'commander';
-import { existsSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { accessSync, constants, existsSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { jsonEnvelope } from './json-envelope.js';
 import { loadRgEngine } from './rg-engine.js';
 
@@ -52,7 +53,8 @@ export function paginate<T>(all: T[], limit: number, offset: number) {
   const window = all.slice(offset, offset + limit);
   const shown = window.length;
   const truncated = limit === 0 ? total > 0 : offset + shown < total;
-  const next_offset = truncated ? (limit === 0 ? 0 : offset + shown) : null;
+  // limit 0 时不消费窗口，翻页指针必须留在当前 offset（回落到 0 会让调用方原地倒退）
+  const next_offset = truncated ? (limit === 0 ? offset : offset + shown) : null;
   return { window, total, shown, truncated, next_offset };
 }
 
@@ -74,11 +76,37 @@ export function toFileCounts(all: Match[]): FileCount[] {
     .map(([path, count]) => ({ path, count }));
 }
 
+/** 真实路径优先；目标不存在或不可解析时退回字符串 resolve，交给后续校验给可读文案。 */
+function realOrResolve(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/**
+ * `--out` 的两条准入：不落在被搜目录内、不覆盖已有文件。
+ * 落在 `--root` 内会让下一次搜索把上次产物当输入，也破坏本命令的只读承诺；
+ * 覆盖已有文件则是静默丢数据。两条都按用法错误处理（exit 2）。
+ */
+function assertOutTarget(file: string, root: string): void {
+  if (existsSync(file)) {
+    throw new Error(`--out 目标已存在，不覆盖：${file}；请换一个文件名或先删掉它`);
+  }
+  const rootReal = realOrResolve(root);
+  const back = relative(rootReal, join(realOrResolve(dirname(file)), basename(file)));
+  if (back === '' || (!back.startsWith('..') && !isAbsolute(back))) {
+    throw new Error(`--out 不能指向被搜目录（--root）之内：${file}；请改到目录外`);
+  }
+}
+
 /**
  * 把全量命中写成 NDJSON，返回实际写入的绝对路径。
  * 相对路径按调用方 cwd 解析；先写同目录暂存文件再改名，失败时删暂存，目标文件不会半成品。
+ * 暂存名带随机串并用 `wx` 打开：既有名字不可预测，也不会沿用别人预置的文件 / 符号链接。
  */
-export function writeNdjson(all: Match[], target: string): string {
+export function writeNdjson(all: Match[], target: string, root: string): string {
   const file = resolve(target);
   const dir = dirname(file);
   let dirOk = false;
@@ -88,12 +116,13 @@ export function writeNdjson(all: Match[], target: string): string {
     dirOk = false;
   }
   if (!dirOk) throw new Error(`--out 的目录不存在或不是目录：${dir}`);
+  assertOutTarget(file, root);
   const body = all
     .map((m) => `${JSON.stringify({ path: m.path, line: m.line, column: m.column, text: m.text })}\n`)
     .join('');
-  const staging = join(dir, `.${basename(file)}.${process.pid}.ndjson.tmp`);
+  const staging = join(dir, `.${basename(file)}.${randomUUID()}.ndjson.tmp`);
   try {
-    writeFileSync(staging, body, 'utf8');
+    writeFileSync(staging, body, { encoding: 'utf8', flag: 'wx' });
     renameSync(staging, file);
   } catch (error) {
     rmSync(staging, { force: true });
@@ -102,10 +131,22 @@ export function writeNdjson(all: Match[], target: string): string {
   return file;
 }
 
+/** `--root` 必须存在、是目录、可读：在起引擎之前拦下，给「根目录」文案而不是引擎的 ENOENT。 */
+function assertRootReadable(root: string): void {
+  const full = resolve(root);
+  try {
+    if (!statSync(full).isDirectory()) throw new Error('not a directory');
+    accessSync(full, constants.R_OK);
+  } catch {
+    throw new Error(`根目录不存在或不可读：${full}`);
+  }
+}
+
 export async function runSearch(
   input: SearchInput,
   deps: { loadEngine?: () => Promise<SearchEngine> } = {},
 ): Promise<SearchResult> {
+  assertRootReadable(input.root);
   const engine = await (deps.loadEngine ?? loadRgEngine)();
   const raw = await engine.search(input);
   const sorted = [...raw].sort(cmp);
@@ -122,7 +163,7 @@ export async function runSearch(
           });
         })();
   if (input.out !== null) {
-    const out = writeNdjson(all, input.out);
+    const out = writeNdjson(all, input.out, input.root);
     return { matches: [], files: [], total: all.length, shown: 0, truncated: false, next_offset: null, out };
   }
   if (input.filesOnly) {
@@ -155,14 +196,9 @@ export function parseCount(raw: string): number | null {
   return Number.isSafeInteger(value) ? value : null;
 }
 
-/** 成功信封：有命中 `OK`，零命中 `NO_MATCH`（仍是 ok:true，退出码另算）。 */
-export function toEnvelope(r: SearchResult) {
-  return {
-    ok: true as const,
-    code: (r.total === 0 ? 'NO_MATCH' : 'OK') as 'NO_MATCH' | 'OK',
-    data: r,
-    warnings: [] as string[],
-  };
+/** 成功信封：有命中 `OK`，零命中 `NO_MATCH`（仍是 ok:true，退出码另算）；序列化统一交给 `jsonEnvelope`。 */
+export function toEnvelope(r: SearchResult): string {
+  return jsonEnvelope(r.total === 0 ? 'NO_MATCH' : 0, r);
 }
 
 /** 注册 `scs search`：文本 / `--json` 输出 + 排序 + --root/--path/--include/--exclude/--fixed-strings 接线。 */
@@ -230,7 +266,8 @@ export function registerSearchCommand(program: Command): void {
           }
           maxCount = parsed;
         }
-        if (filesOnly && !json) {
+        // `--out` 优先：给了 `--out` 就只写文件（不论有没有 `--json` / `--files-only`）
+        if (options.out === undefined && filesOnly && !json) {
           fail('--files-only 须与 --json 同用：文件清单只在 JSON 的 data.files 里输出');
           return;
         }
@@ -251,7 +288,7 @@ export function registerSearchCommand(program: Command): void {
             out: options.out ?? null,
             filesOnly,
           });
-          if (json) console.log(JSON.stringify(toEnvelope(result)));
+          if (json) console.log(toEnvelope(result));
           else for (const line of renderText(result)) console.log(line);
           process.exitCode = result.total === 0 ? 1 : 0;
         } catch (error) {

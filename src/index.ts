@@ -1,12 +1,15 @@
 #!/usr/bin/env node
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CommanderError } from 'commander';
 import { createProgram } from './program.js';
 import { jsonEnvelope } from './commands/json-envelope.js';
 
-/** 用法错误：缺参 / 未知选项 / 选项缺值 → 退出码 2。 */
+/** 用法错误：缺参 / 多给位置参数 / 未知选项 / 选项缺值 → 退出码 2。 */
 const USAGE_CODES = new Set([
   'commander.missingArgument',
+  'commander.excessArguments',
   'commander.unknownOption',
   'commander.optionMissingArgument',
 ]);
@@ -40,7 +43,25 @@ export async function main(argv: string[]): Promise<void> {
   }
 }
 
-const invokedDirectly =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+/**
+ * 入口判定：ESM 会把入口解析成 realpath，而 `argv[1]` 保留调用路径；
+ * 经 junction / symlink 安装时两者字符串不等。两侧都先 realpath 再比。
+ * 任一侧 realpath 失败时无法证明「不是入口」，按已执行处理，避免整支 CLI 静默 exit 0。
+ * （与 `src/commands/rg-wasi-runner.ts` 的 `isDirectInvocation` 同实现，两处都不能省。）
+ */
+export function isDirectInvocation(entry: string | undefined, moduleUrl: string): boolean {
+  if (entry === undefined) return false;
+  const realOrNull = (path: string): string | null => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return null;
+    }
+  };
+  const selfReal = realOrNull(fileURLToPath(moduleUrl));
+  const entryReal = realOrNull(resolve(entry));
+  if (selfReal === null || entryReal === null) return true;
+  return pathToFileURL(selfReal).href === pathToFileURL(entryReal).href;
+}
 
-if (invokedDirectly) void main(process.argv);
+if (isDirectInvocation(process.argv[1], import.meta.url)) void main(process.argv);

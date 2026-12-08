@@ -1,1 +1,2 @@
 src/commands/__fixtures__/** text eol=lf
+src/commands/__fixtures__/search/e.bin -text
