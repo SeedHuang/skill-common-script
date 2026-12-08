@@ -6,6 +6,7 @@ import { registerCheckCommands } from './commands/check.js';
 import { registerDocCommands } from './commands/doc.js';
 import { registerEvalCommands } from './commands/eval.js';
 import { registerHelpCommand } from './commands/help.js';
+import { registerSearchCommand } from './commands/search.js';
 import { registerListCommand } from './commands/list.js';
 import { registerDoctorCommand } from './commands/doctor.js';
 import { registerVersionCommand } from './commands/version.js';
@@ -14,8 +15,9 @@ import { buildRegistry } from './registry.js';
 const require = createRequire(import.meta.url);
 const { version } = require('../package.json') as { version: string };
 
-export function createProgram(): Command {
+export function createProgram(opts: { exitOverride?: boolean } = {}): Command {
   const program = new Command();
+  if (opts.exitOverride) program.exitOverride();
 
   program
     .name('scs')
@@ -27,6 +29,7 @@ export function createProgram(): Command {
   registerCheckCommands(program);
   registerDocCommands(program);
   registerEvalCommands(program);
+  registerSearchCommand(program);
 
   const registry = buildRegistry(program);
   registerListCommand(program, registry);

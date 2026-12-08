@@ -76,6 +76,19 @@ const META: Record<string, Meta> = {
     examples: ['scs measure text --text "..." --json'],
     sideEffects: 'read',
   },
+  search: {
+    returns: {
+      type: 'json',
+      example: '{"matches":[],"files":[],"total":0,"shown":0,"truncated":false,"next_offset":null}',
+    },
+    exitCodes: { 0: '有命中', 1: '无命中', 2: '用法或读取错误' },
+    examples: [
+      'scs search "npm run check" --root src/commands/__fixtures__/search',
+      'scs search "TODO" --root . --json --limit 20',
+      'scs search "foo" --root . --out out.ndjson',
+    ],
+    sideEffects: 'read',
+  },
   'doc init': {
     returns: { type: 'json' },
     exitCodes: { 0: '成功', 1: '配置已存在', 2: '用法或写入错' },
