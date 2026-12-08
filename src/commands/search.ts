@@ -1,4 +1,5 @@
 import type { Command } from 'commander';
+import { jsonEnvelope } from './json-envelope.js';
 import { loadRgEngine } from './rg-engine.js';
 
 export interface Match {
@@ -109,41 +110,69 @@ export function parseCount(raw: string): number | null {
   return Number.isSafeInteger(value) ? value : null;
 }
 
-/** 注册 `scs search`：文本输出 + 排序 + --root/--path 接线。 */
+/** 成功信封：有命中 `OK`，零命中 `NO_MATCH`（仍是 ok:true，退出码另算）。 */
+export function toEnvelope(r: SearchResult) {
+  return {
+    ok: true as const,
+    code: (r.total === 0 ? 'NO_MATCH' : 'OK') as 'NO_MATCH' | 'OK',
+    data: r,
+    warnings: [] as string[],
+  };
+}
+
+/** 注册 `scs search`：文本 / `--json` 输出 + 排序 + --root/--path/--include/--exclude/--fixed-strings 接线。 */
 export function registerSearchCommand(program: Command): void {
   program
     .command('search')
     .description('在目录中搜索文本（默认遵守 .gitignore、跳过隐藏与二进制文件）')
-    .argument('<pattern>', '搜索模式（正则）')
+    .argument('<pattern>', '搜索模式（正则，--fixed-strings 时按字面量）')
     .option('--root <dir>', '搜索根目录', '.')
     .option('--path <file...>', '只搜索指定路径（相对 --root）')
+    .option('--include <glob...>', '只保留路径匹配该 glob 的文件')
+    .option('--exclude <glob...>', '排除路径匹配该 glob 的文件')
+    .option('--fixed-strings', '把 pattern 当字面量而不是正则', false)
+    .option('--json', '以 JSON 输出', false)
     .option('--limit <n>', '最多输出多少条命中', '200')
     .option('--offset <n>', '跳过前多少条命中', '0')
     .action(
       async (
         pattern: string,
-        options: { root: string; path?: string[]; limit: string; offset: string },
+        options: {
+          root: string;
+          path?: string[];
+          include?: string[];
+          exclude?: string[];
+          fixedStrings?: boolean;
+          json?: boolean;
+          limit: string;
+          offset: string;
+        },
       ) => {
+        const json = options.json === true;
+        /** 用法错误：JSON 模式下把 USAGE 信封写到 stdout，绝不发 ok:true。 */
+        const fail = (message: string): void => {
+          if (json) console.log(jsonEnvelope(2, null, [message]));
+          else console.error(message);
+          process.exitCode = 2;
+        };
         const limit = parseCount(options.limit);
         if (limit === null) {
-          console.error(`--limit 需要 >= 0 的整数，收到：${options.limit}`);
-          process.exitCode = 2;
+          fail(`--limit 需要 >= 0 的整数，收到：${options.limit}`);
           return;
         }
         const offset = parseCount(options.offset);
         if (offset === null) {
-          console.error(`--offset 需要 >= 0 的整数，收到：${options.offset}`);
-          process.exitCode = 2;
+          fail(`--offset 需要 >= 0 的整数，收到：${options.offset}`);
           return;
         }
         try {
           const result = await runSearch({
             pattern,
             root: options.root,
-            include: [],
-            exclude: [],
+            include: options.include ?? [],
+            exclude: options.exclude ?? [],
             paths: options.path ?? [],
-            fixedStrings: false,
+            fixedStrings: options.fixedStrings === true,
             noIgnore: false,
             hidden: false,
             maxCount: null,
@@ -152,12 +181,13 @@ export function registerSearchCommand(program: Command): void {
             out: null,
             filesOnly: false,
           });
-          for (const line of renderText(result)) console.log(line);
+          if (json) console.log(JSON.stringify(toEnvelope(result)));
+          else for (const line of renderText(result)) console.log(line);
           process.exitCode = result.total === 0 ? 1 : 0;
         } catch (error) {
-          console.error(error instanceof Error ? error.message : String(error));
-          process.exitCode = 2;
+          fail(error instanceof Error ? error.message : String(error));
         }
       },
     );
 }
+
