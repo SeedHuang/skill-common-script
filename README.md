@@ -36,12 +36,15 @@ scs time              # 取当前时间
 | `scs check criteria-engine` | 校验判据引擎：schema / testcase / 渲染物一致性 + 分层预算 |
 | `scs ledger gate <progressPath>` | 核对 `progress.md` 轮次账的起止与耗时 |
 | `scs ledger numbers <dir>` | 核对账本数字：算术自洽 / 卡片实数 / 族号计数 / 副本禁令 |
+| `scs search <pattern>` | 在目录中搜索文本：排序、分页、文件清单、NDJSON 导出与 JSON 信封 |
 
 退出码统一约定：
 
 - `0`：通过，无不合格项
 - `1`：有不合格项
 - `2`：用法错误或文件读取失败（`time` 恒为 0）
+
+例外：`scs search` 的 `1` 表示「无命中」，与 `scs check` 的 `1`（有不合格项）含义不同。
 
 ## scs help
 

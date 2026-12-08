@@ -1,4 +1,6 @@
 import type { Command } from 'commander';
+import { existsSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { jsonEnvelope } from './json-envelope.js';
 import { loadRgEngine } from './rg-engine.js';
 
@@ -45,7 +47,7 @@ export interface SearchInput extends EngineInput {
 const cmp = (a: Match, b: Match): number =>
   a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line || a.column - b.column;
 
-export function paginate(all: Match[], limit: number, offset: number) {
+export function paginate<T>(all: T[], limit: number, offset: number) {
   const total = all.length;
   const window = all.slice(offset, offset + limit);
   const shown = window.length;
@@ -72,6 +74,34 @@ export function toFileCounts(all: Match[]): FileCount[] {
     .map(([path, count]) => ({ path, count }));
 }
 
+/**
+ * 把全量命中写成 NDJSON，返回实际写入的绝对路径。
+ * 相对路径按调用方 cwd 解析；先写同目录暂存文件再改名，失败时删暂存，目标文件不会半成品。
+ */
+export function writeNdjson(all: Match[], target: string): string {
+  const file = resolve(target);
+  const dir = dirname(file);
+  let dirOk = false;
+  try {
+    dirOk = existsSync(dir) && statSync(dir).isDirectory();
+  } catch {
+    dirOk = false;
+  }
+  if (!dirOk) throw new Error(`--out 的目录不存在或不是目录：${dir}`);
+  const body = all
+    .map((m) => `${JSON.stringify({ path: m.path, line: m.line, column: m.column, text: m.text })}\n`)
+    .join('');
+  const staging = join(dir, `.${basename(file)}.${process.pid}.ndjson.tmp`);
+  try {
+    writeFileSync(staging, body, 'utf8');
+    renameSync(staging, file);
+  } catch (error) {
+    rmSync(staging, { force: true });
+    throw new Error(`--out 写入失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+  return file;
+}
+
 export async function runSearch(
   input: SearchInput,
   deps: { loadEngine?: () => Promise<SearchEngine> } = {},
@@ -91,6 +121,21 @@ export async function runSearch(
             return n <= maxCount;
           });
         })();
+  if (input.out !== null) {
+    const out = writeNdjson(all, input.out);
+    return { matches: [], files: [], total: all.length, shown: 0, truncated: false, next_offset: null, out };
+  }
+  if (input.filesOnly) {
+    const p = paginate(toFileCounts(all), input.limit, input.offset);
+    return {
+      matches: [],
+      files: p.window,
+      total: p.total,
+      shown: p.shown,
+      truncated: p.truncated,
+      next_offset: p.next_offset,
+    };
+  }
   const p = paginate(all, input.limit, input.offset);
   return {
     matches: p.window,
@@ -131,6 +176,11 @@ export function registerSearchCommand(program: Command): void {
     .option('--include <glob...>', '只保留路径匹配该 glob 的文件')
     .option('--exclude <glob...>', '排除路径匹配该 glob 的文件')
     .option('--fixed-strings', '把 pattern 当字面量而不是正则', false)
+    .option('--no-ignore', '不遵守 .gitignore 等忽略规则')
+    .option('--hidden', '搜索隐藏文件与目录', false)
+    .option('--max-count <n>', '每个文件最多保留多少条命中')
+    .option('--files-only', '只输出文件清单（须与 --json 同用）', false)
+    .option('--out <file>', '把全量命中写成 NDJSON 到该文件（相对调用方当前目录）')
     .option('--json', '以 JSON 输出', false)
     .option('--limit <n>', '最多输出多少条命中', '200')
     .option('--offset <n>', '跳过前多少条命中', '0')
@@ -143,12 +193,18 @@ export function registerSearchCommand(program: Command): void {
           include?: string[];
           exclude?: string[];
           fixedStrings?: boolean;
+          ignore?: boolean;
+          hidden?: boolean;
+          maxCount?: string;
+          filesOnly?: boolean;
+          out?: string;
           json?: boolean;
           limit: string;
           offset: string;
         },
       ) => {
         const json = options.json === true;
+        const filesOnly = options.filesOnly === true;
         /** 用法错误：JSON 模式下把 USAGE 信封写到 stdout，绝不发 ok:true。 */
         const fail = (message: string): void => {
           if (json) console.log(jsonEnvelope(2, null, [message]));
@@ -165,6 +221,19 @@ export function registerSearchCommand(program: Command): void {
           fail(`--offset 需要 >= 0 的整数，收到：${options.offset}`);
           return;
         }
+        let maxCount: number | null = null;
+        if (options.maxCount !== undefined) {
+          const parsed = parseCount(options.maxCount);
+          if (parsed === null || parsed < 1) {
+            fail(`--max-count 需要 >= 1 的整数，收到：${options.maxCount}`);
+            return;
+          }
+          maxCount = parsed;
+        }
+        if (filesOnly && !json) {
+          fail('--files-only 须与 --json 同用：文件清单只在 JSON 的 data.files 里输出');
+          return;
+        }
         try {
           const result = await runSearch({
             pattern,
@@ -173,13 +242,14 @@ export function registerSearchCommand(program: Command): void {
             exclude: options.exclude ?? [],
             paths: options.path ?? [],
             fixedStrings: options.fixedStrings === true,
-            noIgnore: false,
-            hidden: false,
-            maxCount: null,
+            // commander 的 `--no-ignore` 落到 options.ignore=false
+            noIgnore: options.ignore === false,
+            hidden: options.hidden === true,
+            maxCount,
             limit,
             offset,
-            out: null,
-            filesOnly: false,
+            out: options.out ?? null,
+            filesOnly,
           });
           if (json) console.log(JSON.stringify(toEnvelope(result)));
           else for (const line of renderText(result)) console.log(line);

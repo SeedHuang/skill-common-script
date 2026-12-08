@@ -1,10 +1,20 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProgram } from '../program.js';
-import { DT_DIR, DT_LNK, DT_REG, direntsOf, resolveInPreopen } from './rg-wasi-runner.js';
+import { DT_DIRECTORY, DT_REGULAR_FILE, DT_SYMBOLIC_LINK, direntsOf, resolveInPreopen } from './rg-wasi-runner.js';
 import { paginate, parseCount, renderSummary, renderText, runSearch, toEnvelope, type Match, type SearchInput } from './search.js';
 
 const M: Match[] = [
@@ -469,12 +479,476 @@ describe('--include / --exclude / --fixed-strings', () => {
   });
 });
 
+describe('runSearch 的 filesOnly 与 maxCount', () => {
+  it('max-count 在排序与分页之前按文件裁剪，c.test.md 只剩 :1', async () => {
+    const engine = { search: async () => M };
+    const r = await runSearch(baseInput({ maxCount: 1 }), { loadEngine: async () => engine });
+    expect(r.total).toBe(4);
+    expect(r.matches.filter((m) => m.path === 'c.test.md')).toHaveLength(1);
+    expect(r.matches.find((m) => m.path === 'c.test.md')?.line).toBe(1);
+    expect(r.files).toEqual([
+      { path: 'a.md', count: 1 },
+      { path: 'b.md', count: 1 },
+      { path: 'c.test.md', count: 1 },
+      { path: 'd.ts', count: 1 },
+    ]);
+  });
+
+  it('filesOnly 时 total 是文件数、matches 为空、files 取窗口', async () => {
+    const engine = { search: async () => M };
+    const r = await runSearch(baseInput({ filesOnly: true }), { loadEngine: async () => engine });
+    expect(r.matches).toEqual([]);
+    expect(r.total).toBe(4);
+    expect(r.shown).toBe(4);
+    expect(r.truncated).toBe(false);
+    expect(r.next_offset).toBeNull();
+    expect(r.files).toEqual([
+      { path: 'a.md', count: 1 },
+      { path: 'b.md', count: 1 },
+      { path: 'c.test.md', count: 2 },
+      { path: 'd.ts', count: 1 },
+    ]);
+  });
+  it('noIgnore / hidden / maxCount 原样传给引擎', async () => {
+    const seen: SearchInput[] = [];
+    const engine = {
+      search: async (input: SearchInput) => {
+        seen.push(input);
+        return M;
+      },
+    };
+    await runSearch(baseInput({ noIgnore: true, hidden: true, maxCount: 2 }), { loadEngine: async () => engine });
+    expect(seen[0]?.noIgnore).toBe(true);
+    expect(seen[0]?.hidden).toBe(true);
+    expect(seen[0]?.maxCount).toBe(2);
+  });
+});
+
+describe('--out NDJSON', () => {
+  let tmp = '';
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'scs-out-'));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  function captureLog(): () => string {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    return () => log.mock.calls.map((call) => call.join(' ')).join('\n');
+  }
+
+  function captureError(): () => string {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    return () => error.mock.calls.flat().join(' ');
+  }
+
+  const run = async (args: string[]): Promise<void> => {
+    await createProgram().parseAsync(['node', 'scs', 'search', 'npm run check', '--root', FIXTURE, ...args]);
+  };
+
+  const readLines = (file: string): string[] =>
+    readFileSync(file, 'utf8').split('\n').filter((line) => line !== '');
+
+  it('文件写全量 NDJSON（5 行），data 归零并回显 out，退出码 0', async () => {
+    const output = captureLog();
+    const target = join(tmp, 'o.ndjson');
+    await run(['--out', target, '--json']);
+    const env = JSON.parse(output());
+    const rows = readLines(target).map((line) => JSON.parse(line));
+    expect(rows).toHaveLength(5);
+    expect(rows).toEqual(M);
+    expect(env.data.total).toBe(5);
+    expect(env.data.matches).toEqual([]);
+    expect(env.data.files).toEqual([]);
+    expect(env.data.shown).toBe(0);
+    expect(env.data.truncated).toBe(false);
+    expect(env.data.next_offset).toBeNull();
+    expect(env.data.out).toBe(target);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('文本模式只回一行摘要，并追加 out=', async () => {
+    const output = captureLog();
+    const target = join(tmp, 'o.ndjson');
+    await run(['--out', target]);
+    expect(output().split('\n')).toEqual([
+      `# scs-search total=5 shown=0 truncated=false next_offset=- out=${target}`,
+    ]);
+    expect(readLines(target)).toHaveLength(5);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('相对路径相对调用方 cwd 解析，而不是相对 --root', async () => {
+    const output = captureLog();
+    const cwd = process.cwd();
+    process.chdir(tmp);
+    try {
+      await run(['--out', 'o.ndjson', '--json']);
+    } finally {
+      process.chdir(cwd);
+    }
+    const target = join(tmp, 'o.ndjson');
+    expect(existsSync(target)).toBe(true);
+    expect(readLines(target)).toHaveLength(5);
+    expect(JSON.parse(output()).data.out).toBe(target);
+    expect(existsSync(join(FIXTURE, 'o.ndjson'))).toBe(false);
+  });
+
+  it('--limit 1 时文件仍写全量', async () => {
+    captureLog();
+    const target = join(tmp, 'o.ndjson');
+    await run(['--out', target, '--limit', '1', '--json']);
+    expect(readLines(target)).toHaveLength(5);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('目录不存在时退出码 2，且不留半成品文件', async () => {
+    const output = captureLog();
+    const target = join(tmp, 'no-such-dir', 'o.ndjson');
+    await run(['--out', target, '--json']);
+    expect(process.exitCode).toBe(2);
+    expect(existsSync(join(tmp, 'no-such-dir'))).toBe(false);
+    const env = JSON.parse(output());
+    expect(env.ok).toBe(false);
+    expect(env.code).toBe('USAGE');
+    expect(env.errors[0].message).toContain('--out');
+  });
+
+  it('父路径是文件时退出码 2，且不覆盖该文件', async () => {
+    captureLog();
+    captureError();
+    const blocker = join(tmp, 'blocker');
+    writeFileSync(blocker, 'keep');
+    await run(['--out', join(blocker, 'o.ndjson')]);
+    expect(process.exitCode).toBe(2);
+    expect(readFileSync(blocker, 'utf8')).toBe('keep');
+  });
+
+  it('--json 不给时错误走 stderr，stdout 为空', async () => {
+    const output = captureLog();
+    const error = captureError();
+    await run(['--out', join(tmp, 'nope', 'o.ndjson')]);
+    expect(process.exitCode).toBe(2);
+    expect(output()).toBe('');
+    expect(error()).toContain('--out');
+  });
+});
+
+describe('--files-only', () => {
+  let tmp = '';
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'scs-files-only-'));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  function captureLog(): () => string {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    return () => log.mock.calls.map((call) => call.join(' ')).join('\n');
+  }
+
+  function captureError(): () => string {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    return () => error.mock.calls.flat().join(' ');
+  }
+
+  const run = async (args: string[]): Promise<void> => {
+    await createProgram().parseAsync(['node', 'scs', 'search', 'npm run check', '--root', FIXTURE, ...args]);
+  };
+
+  it('files 为 path/count、total 为文件数 4、matches 为空', async () => {
+    const output = captureLog();
+    await run(['--files-only', '--json']);
+    const env = JSON.parse(output());
+    expect(env.code).toBe('OK');
+    expect(env.data.matches).toEqual([]);
+    expect(env.data.total).toBe(4);
+    expect(env.data.shown).toBe(4);
+    expect(env.data.truncated).toBe(false);
+    expect(env.data.next_offset).toBeNull();
+    expect(env.data.files).toEqual([
+      { path: 'a.md', count: 1 },
+      { path: 'b.md', count: 1 },
+      { path: 'c.test.md', count: 2 },
+      { path: 'd.ts', count: 1 },
+    ]);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('--limit 1 时 shown 是窗口内文件数 1、truncated 与 next_offset 按文件数算', async () => {
+    const output = captureLog();
+    await run(['--files-only', '--limit', '1', '--json']);
+    const env = JSON.parse(output());
+    expect(env.data.total).toBe(4);
+    expect(env.data.shown).toBe(1);
+    expect(env.data.truncated).toBe(true);
+    expect(env.data.next_offset).toBe(1);
+    expect(env.data.files).toHaveLength(1);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('零命中时 files 为空、total 0、退出码 1', async () => {
+    const output = captureLog();
+    await createProgram().parseAsync([
+      'node',
+      'scs',
+      'search',
+      'zzz-not-exist',
+      '--root',
+      FIXTURE,
+      '--files-only',
+      '--json',
+    ]);
+    const env = JSON.parse(output());
+    expect(env.code).toBe('NO_MATCH');
+    expect(env.data.files).toEqual([]);
+    expect(env.data.total).toBe(0);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('不与 --json 同用时退出码 2，stdout 不出现 path\\tcount 形态的行', async () => {
+    const output = captureLog();
+    const error = captureError();
+    await run(['--files-only']);
+    expect(process.exitCode).toBe(2);
+    expect(output()).toBe('');
+    expect(output()).not.toMatch(/\t/);
+    expect(error()).toContain('--files-only');
+  });
+
+  it('count 取 --max-count 裁剪后的条数', async () => {
+    const output = captureLog();
+    await run(['--files-only', '--max-count', '1', '--json']);
+    const env = JSON.parse(output());
+    expect(env.data.total).toBe(4);
+    expect(env.data.files).toEqual([
+      { path: 'a.md', count: 1 },
+      { path: 'b.md', count: 1 },
+      { path: 'c.test.md', count: 1 },
+      { path: 'd.ts', count: 1 },
+    ]);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('与 --out 同给时按 --out 执行：files 为空、文件 5 行、退出码 0', async () => {
+    const output = captureLog();
+    const target = join(tmp, 'o.ndjson');
+    await run(['--files-only', '--out', target, '--json']);
+    const env = JSON.parse(output());
+    expect(env.data.files).toEqual([]);
+    expect(env.data.matches).toEqual([]);
+    expect(env.data.shown).toBe(0);
+    expect(env.data.truncated).toBe(false);
+    expect(env.data.next_offset).toBeNull();
+    expect(env.data.out).toBe(target);
+    expect(readFileSync(target, 'utf8').split('\n').filter((line) => line !== '')).toHaveLength(5);
+    expect(process.exitCode).toBe(0);
+  });
+});
+
+describe('--no-ignore / --hidden（fixture 计数）', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+  });
+
+  function captureLog(): () => string {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    return () => log.mock.calls.map((call) => call.join(' ')).join('\n');
+  }
+
+  async function envelope(args: string[]): Promise<{ data: { total: number; matches: Match[]; files: { path: string; count: number }[] } }> {
+    const output = captureLog();
+    await createProgram().parseAsync(['node', 'scs', 'search', 'npm run check', '--root', FIXTURE, ...args, '--json']);
+    return JSON.parse(output());
+  }
+
+  it('默认不搜 ignored/ 与 .hidden/', async () => {
+    const env = await envelope([]);
+    const paths = env.data.matches.map((m) => m.path);
+    expect(env.data.total).toBe(5);
+    expect(paths).not.toContain('ignored/ignored.md');
+    expect(paths).not.toContain('.hidden/hidden.md');
+  });
+
+  it('--no-ignore 时多出 ignored/ignored.md:1，total 6', async () => {
+    const env = await envelope(['--no-ignore']);
+    expect(env.data.total).toBe(6);
+    expect(env.data.matches.map((m) => `${m.path}:${m.line}`)).toContain('ignored/ignored.md:1');
+  });
+
+  it('--hidden 时多出 .hidden/hidden.md:1，total 6', async () => {
+    const env = await envelope(['--hidden']);
+    expect(env.data.total).toBe(6);
+    expect(env.data.matches.map((m) => `${m.path}:${m.line}`)).toContain('.hidden/hidden.md:1');
+  });
+
+  it('--no-ignore --hidden 时 total 7，且不出现 e.bin', async () => {
+    const env = await envelope(['--no-ignore', '--hidden']);
+    expect(env.data.total).toBe(7);
+    expect(env.data.matches.map((m) => m.path)).not.toContain('e.bin');
+  });
+
+  it('--files-only --no-ignore --hidden 时 files 为 6 项且不含 e.bin', async () => {
+    const env = await envelope(['--files-only', '--no-ignore', '--hidden']);
+    expect(env.data.total).toBe(6);
+    expect(env.data.files.map((f: { path: string }) => f.path)).not.toContain('e.bin');
+    expect(process.exitCode).toBe(0);
+  });
+});
+
+describe('--no-ignore / --hidden（临时目录，不依赖 fixture 是否为 git 仓库）', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+  });
+
+  function captureLog(): () => string {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    return () => log.mock.calls.map((call) => call.join(' ')).join('\n');
+  }
+
+  it('--no-ignore 会搜进被 .gitignore 忽略的目录（临时目录里补了 .git 标记）', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'scs-noignore-'));
+    try {
+      mkdirSync(join(tmp, '.git'));
+      mkdirSync(join(tmp, 'ignored'));
+      writeFileSync(join(tmp, '.gitignore'), 'ignored/\n');
+      writeFileSync(join(tmp, 'a.md'), '忽略探针 顶层\n');
+      writeFileSync(join(tmp, 'ignored', 'x.md'), '忽略探针 忽略目录\n');
+
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const output = (): string => log.mock.calls.map((call) => call.join(' ')).join('\n');
+
+      await createProgram().parseAsync(['node', 'scs', 'search', '忽略探针', '--root', tmp, '--json']);
+      expect(JSON.parse(output()).data.matches.map((m: Match) => `${m.path}:${m.line}`)).toEqual(['a.md:1']);
+
+      log.mockClear();
+      process.exitCode = undefined;
+      await createProgram().parseAsync([
+        'node',
+        'scs',
+        'search',
+        '忽略探针',
+        '--root',
+        tmp,
+        '--no-ignore',
+        '--json',
+      ]);
+      expect(JSON.parse(output()).data.matches.map((m: Match) => `${m.path}:${m.line}`)).toEqual([
+        'a.md:1',
+        'ignored/x.md:1',
+      ]);
+      expect(process.exitCode).toBe(0);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('--hidden 会搜进隐藏目录', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'scs-hidden-'));
+    try {
+      mkdirSync(join(tmp, '.hidden'));
+      writeFileSync(join(tmp, 'a.md'), '隐藏探针 顶层\n');
+      writeFileSync(join(tmp, '.hidden', 'h.md'), '隐藏探针 隐藏目录\n');
+
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const output = (): string => log.mock.calls.map((call) => call.join(' ')).join('\n');
+
+      await createProgram().parseAsync(['node', 'scs', 'search', '隐藏探针', '--root', tmp, '--json']);
+      expect(JSON.parse(output()).data.matches.map((m: Match) => `${m.path}:${m.line}`)).toEqual(['a.md:1']);
+
+      log.mockClear();
+      process.exitCode = undefined;
+      await createProgram().parseAsync(['node', 'scs', 'search', '隐藏探针', '--root', tmp, '--hidden', '--json']);
+      expect(JSON.parse(output()).data.matches.map((m: Match) => `${m.path}:${m.line}`)).toEqual([
+        '.hidden/h.md:1',
+        'a.md:1',
+      ]);
+      expect(process.exitCode).toBe(0);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('--max-count', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+  });
+
+  function captureLog(): () => string {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    return () => log.mock.calls.map((call) => call.join(' ')).join('\n');
+  }
+
+  function captureError(): () => string {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    return () => error.mock.calls.flat().join(' ');
+  }
+
+  async function envelope(args: string[]): Promise<{ data: { total: number; matches: Match[] } }> {
+    const output = captureLog();
+    await createProgram().parseAsync(['node', 'scs', 'search', 'npm run check', '--root', FIXTURE, ...args, '--json']);
+    return JSON.parse(output());
+  }
+
+  it('--max-count 1 时每文件最多一条，total 4 且 c.test.md 只剩 :1', async () => {
+    const env = await envelope(['--max-count', '1']);
+    expect(env.data.total).toBe(4);
+    expect(env.data.matches.map((m) => `${m.path}:${m.line}`)).toEqual([
+      'a.md:2',
+      'b.md:1',
+      'c.test.md:1',
+      'd.ts:1',
+    ]);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('--max-count 99 时不变（total 5）', async () => {
+    const env = await envelope(['--max-count', '99']);
+    expect(env.data.total).toBe(5);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it.each(['0', '-1', 'abc', '1.5'])('--max-count %s 退出码 2 且不输出摘要', async (raw) => {
+    const output = captureLog();
+    const error = captureError();
+    await createProgram().parseAsync([
+      'node',
+      'scs',
+      'search',
+      'npm run check',
+      '--root',
+      FIXTURE,
+      '--max-count',
+      raw,
+    ]);
+    expect(process.exitCode).toBe(2);
+    expect(output()).toBe('');
+    expect(error()).toContain('--max-count');
+  });
+});
+
 describe('runner 的 dirent / preopen 沙箱', () => {
+  it('d_type 常量取 WASI preview1 的值（目录是 3，不是 POSIX 的 1）', () => {
+    expect(DT_DIRECTORY).toBe(3);
+    expect(DT_REGULAR_FILE).toBe(4);
+    expect(DT_SYMBOLIC_LINK).toBe(7);
+  });
+
   it('direntsOf 按不跟随链接给 d_type', () => {
     const entries = direntsOf(FIXTURE);
     const typeOf = (name: string) => entries.find((e) => e.name === name)?.d_type;
-    expect(typeOf('a.md')).toBe(DT_REG);
-    expect(typeOf('ignored')).toBe(DT_DIR);
+    expect(typeOf('a.md')).toBe(DT_REGULAR_FILE);
+    expect(typeOf('ignored')).toBe(DT_DIRECTORY);
 
     const tmp = mkdtempSync(join(tmpdir(), 'scs-dirent-'));
     try {
@@ -482,9 +956,42 @@ describe('runner 的 dirent / preopen 沙箱', () => {
       writeFileSync(join(tmp, 'plain.md'), 'x');
       symlinkSync(join(tmp, 'real'), join(tmp, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
       const stat = direntsOf(tmp);
-      expect(stat.find((e) => e.name === 'link')?.d_type).toBe(DT_LNK);
-      expect(stat.find((e) => e.name === 'plain.md')?.d_type).toBe(DT_REG);
-      expect(stat.find((e) => e.name === 'real')?.d_type).toBe(DT_DIR);
+      expect(stat.find((e) => e.name === 'link')?.d_type).toBe(DT_SYMBOLIC_LINK);
+      expect(stat.find((e) => e.name === 'plain.md')?.d_type).toBe(DT_REGULAR_FILE);
+      expect(stat.find((e) => e.name === 'real')?.d_type).toBe(DT_DIRECTORY);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('默认搜索会递归进子目录（d_type 标错目录时这条会红）', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'scs-recurse-'));
+    try {
+      writeFileSync(join(tmp, 'top.md'), '递归探针 顶层\n');
+      mkdirSync(join(tmp, 'nested', 'deeper'), { recursive: true });
+      writeFileSync(join(tmp, 'nested', 'mid.md'), '递归探针 中层\n');
+      writeFileSync(join(tmp, 'nested', 'deeper', 'leaf.md'), '递归探针 深层\n');
+
+      const r = await runSearch({
+        pattern: '递归探针',
+        root: tmp,
+        include: [],
+        exclude: [],
+        paths: [],
+        fixedStrings: false,
+        noIgnore: false,
+        hidden: false,
+        maxCount: null,
+        limit: 200,
+        offset: 0,
+        out: null,
+        filesOnly: false,
+      });
+      expect(r.matches.map((m) => `${m.path}:${m.line}`)).toEqual([
+        'nested/deeper/leaf.md:1',
+        'nested/mid.md:1',
+        'top.md:1',
+      ]);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

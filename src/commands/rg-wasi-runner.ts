@@ -20,22 +20,35 @@ const WASI_ENOENT = 44;
 const WASI_ENOSYS = 52;
 const WASI_EPERM = 63;
 
+/**
+ * WASI preview1 `dirent.d_type` 取值，按 `__wasi_filetype_t` 定义逐个列出。
+ * 注意与 POSIX 的 `DT_*` 不同：WASI 的 1 是块设备、3 才是目录，照 POSIX 写成 1 会让 walker 不递归。
+ */
 export const DT_UNKNOWN = 0;
-export const DT_DIR = 1;
-export const DT_REG = 4;
-export const DT_LNK = 7;
+export const DT_BLOCK_DEVICE = 1;
+export const DT_CHARACTER_DEVICE = 2;
+export const DT_DIRECTORY = 3;
+export const DT_REGULAR_FILE = 4;
+export const DT_SOCKET = 6;
+export const DT_SYMBOLIC_LINK = 7;
 
 const WASM_SPEC = '@ai-ecoverse/wasi-ripgrep/bin/rg.wasm';
 const INSTALL_HINT = 'npm i @ai-ecoverse/wasi-ripgrep@16.0.0-1';
 
-/** d_type 按「不跟随链接」语义给：链接本身就是 DT_LNK，由 walker 自己决定是否跟。 */
+/** d_type 按「不跟随链接」语义给：链接本身就是 DT_SYMBOLIC_LINK，由 walker 自己决定是否跟。 */
 export function direntsOf(dir: string): Dirent[] {
   const out: Dirent[] = [];
   readdirSync(dir).forEach((name, index) => {
     let type = DT_UNKNOWN;
     try {
       const st = lstatSync(resolve(dir, name));
-      type = st.isSymbolicLink() ? DT_LNK : st.isDirectory() ? DT_DIR : st.isFile() ? DT_REG : DT_UNKNOWN;
+      type = st.isSymbolicLink()
+        ? DT_SYMBOLIC_LINK
+        : st.isDirectory()
+          ? DT_DIRECTORY
+          : st.isFile()
+            ? DT_REGULAR_FILE
+            : DT_UNKNOWN;
     } catch {
       type = DT_UNKNOWN;
     }
@@ -188,6 +201,13 @@ interface WasmApi {
   ): Promise<{ instance: { exports: Record<string, unknown> } }>;
 }
 
+/**
+ * 沙箱补偿参数：把搜索根 preopen 成 `/` 之后，ripgrep 无法向上探测 `.git`，会误判「不在 git 仓库」
+ * 而整体放弃 `.gitignore`（`--root` 指向仓库子目录时同样失效）。`--no-require-git` 去掉该前提，
+ * 让 `.gitignore` 在 WASI 沙箱内仍然生效；`--no-ignore` 仍然可以显式关掉它。
+ */
+const SANDBOX_RG_ARGS = ['--no-require-git'];
+
 async function main(): Promise<void> {
   const require = createRequire(import.meta.url);
   const debugEnabled = (process.env['SCS_RG_DEBUG'] ?? '') !== '';
@@ -212,7 +232,7 @@ async function main(): Promise<void> {
 
   const wasi = new WASI({
     version: 'preview1',
-    args: ['rg', ...rgArgs],
+    args: ['rg', ...SANDBOX_RG_ARGS, ...rgArgs],
     preopens: { '/': root },
     returnOnExit: true,
   });
