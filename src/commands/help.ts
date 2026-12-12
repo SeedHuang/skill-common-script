@@ -30,9 +30,18 @@ function optionLines(cmd: Command): string[] {
     .map((o: Option) => {
       const pad = ' '.repeat(Math.max(2, 26 - o.flags.length));
       const def = o.defaultValue;
-      const defText = def === undefined || def === false || def === '' ? '' : `（默认：${String(def)}）`;
-      return `    ${o.flags}${pad}${o.description}${defText}`;
+      return `    ${o.flags}${pad}${o.description}${defaultText(def)}`;
     });
+}
+
+/** 默认值渲染：无默认、false、空串、空数组都不显示；数组按逗号拼接 */
+function defaultText(def: unknown): string {
+  if (def === undefined || def === false || def === '') return '';
+  if (Array.isArray(def)) {
+    if (def.length === 0) return '';
+    return `（默认：${def.join(', ')}）`;
+  }
+  return `（默认：${String(def)}）`;
 }
 
 function block(cmd: Command, depth: number): string[] {

@@ -43,13 +43,13 @@ const META: Record<string, Meta> = {
   'check rules': {
     returns: { type: 'json' },
     exitCodes: { 0: '通过', 1: '有不合格项', 2: '用法或输入错' },
-    examples: ['scs check rules --root <项目根> --json'],
+    examples: ['scs check rules --root <项目根> --terms <词表 JSON> --json'],
     sideEffects: 'read',
   },
   'check criteria-engine': {
     returns: { type: 'json' },
     exitCodes: { 0: '通过', 1: '有不合格项', 2: '用法或输入错' },
-    examples: ['scs check criteria-engine --root <项目根> --json'],
+    examples: ['scs check criteria-engine --root <项目根>'],
     sideEffects: 'read',
   },
   'check landings': {
@@ -73,7 +73,7 @@ const META: Record<string, Meta> = {
   'measure text': {
     returns: { type: 'json' },
     exitCodes: { 0: '通过', 1: '未使用', 2: '用法或输入错' },
-    examples: ['scs measure text --text "..." --json'],
+    examples: ['scs measure text --file README.md', 'scs measure text --file README.md --json'],
     sideEffects: 'read',
   },
   search: {

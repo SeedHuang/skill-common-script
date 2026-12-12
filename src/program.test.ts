@@ -26,6 +26,17 @@ describe('scs help', () => {
     expect(text).toContain('退出码');
   });
 
+  it('数组默认值不会渲染成空括号', async () => {
+    const output = captureLog();
+
+    await createProgram().parseAsync(['node', 'scs', 'help']);
+
+    const text = output();
+    expect(text).not.toContain('（默认：）');
+    expect(text).toContain('--surface <dir>');
+    expect(text).toContain('--dir <dir>');
+  });
+
   it('按命令名查看单个脚本的详细用法', async () => {
     const output = captureLog();
 
