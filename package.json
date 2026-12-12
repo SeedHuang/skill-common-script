@@ -1,6 +1,6 @@
 {
   "name": "@seedhuang/skill-common-script",
-  "version": "0.3.0",
+  "version": "0.1.0",
   "description": "常用脚本 CLI 工具",
   "type": "module",
   "bin": {
