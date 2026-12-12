@@ -40,7 +40,8 @@ export function checkLandings({ root, ledger }: { root: string; ledger: string }
         if (seen.has(key)) continue;
         seen.add(key);
         refs += 1;
-        const abs = resolve(root, rel);
+        // 账本可能在别的平台写成，反斜杠一律当分隔符（与 doc / rg 的归一一致）
+        const abs = resolve(root, rel.replace(/\\/g, '/'));
         if (!existsSync(abs)) { missing.push(`${rel}:${n}（文件不存在）`); continue; }
         const body = readFileSync(abs, 'utf8');
         // 行数口径：以换行结尾的文件不算多一行（`l1\n` = 1 行）

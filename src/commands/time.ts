@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { ok } from 'retro-skills-utils/cli/envelope';
+import { ok } from '@seedhuang/retro-skills-utils/cli/envelope';
 
 /**
  * 把时刻格式化为 HH:MM:SS（本地时区）。

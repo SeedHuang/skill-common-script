@@ -1,5 +1,5 @@
 import type { Argument, Command, Option } from 'commander';
-import type { CommandParam, CommandSpec } from 'retro-skills-utils/cli/spec';
+import type { CommandParam, CommandSpec } from '@seedhuang/retro-skills-utils/cli/spec';
 
 export interface RegistryCommand extends CommandSpec {
   path: string[];

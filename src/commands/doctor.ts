@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { validateSpec } from 'retro-skills-utils/cli/spec';
+import { validateSpec } from '@seedhuang/retro-skills-utils/cli/spec';
 import { toSpec, type RegistryCommand } from '../registry.js';
 
 /** 校验 registry 自描述完整性：缺字段即红。 */
