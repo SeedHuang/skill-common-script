@@ -684,7 +684,17 @@ npm run test:watch              # 监听模式
 npm run typecheck               # tsc --noEmit
 npm run build                   # 编译到 dist/
 npm run localG                  # 构建 + 全局安装
+npm version patch               # 升版本号（手动决定 patch / minor / major）
+npm run release                 # 发布到 npm（等价于 npm publish）
 ```
+
+发布前会自动过门禁：`prepublishOnly` 依次跑 `typecheck` → `test` → `build`，任一失败即中止发布。直接敲 `npm publish` 也会走同一道门禁，绕不过去。
+
+脚本名不能用 `publish`：`npm <name>` 会优先匹配同名脚本，`publish: "npm publish"` 会自己调自己，无限递归（实测 `npm publish --dry-run` 反复触发 `npm publish`）。所以入口叫 `release`。
+
+`package.json` 的 `files` 只有 `dist`，所以 tarball 里只有构建产物 + `package.json` + `README.md`；`src/`、`docs/`、`.session/` 都不会被发布。
+
+版本号不自动升：`npm version` 会同时建 git tag，是否打 tag、打在哪，由你决定。
 
 新增脚本的步骤：
 
