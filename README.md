@@ -16,7 +16,7 @@ scs --version         # 验证安装
 
 `localG` 会先编译到 `dist/` 再全局安装；`package.json` 的 `files` 只发布 `dist/`，跳过构建会装出一个没有可执行代码的空壳。
 
-卸载：`npm uninstall -g skill-common-script`
+卸载：`npm uninstall -g @seedhuang/skill-common-script`
 
 ## 快速开始
 

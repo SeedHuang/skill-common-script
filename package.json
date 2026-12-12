@@ -1,5 +1,5 @@
 {
-  "name": "skill-common-script",
+  "name": "@seedhuang/skill-common-script",
   "version": "0.3.0",
   "description": "常用脚本 CLI 工具",
   "type": "module",
@@ -10,7 +10,8 @@
     "dist"
   ],
   "publishConfig": {
-    "registry": "https://registry.npmjs.org/"
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
   },
   "engines": {
     "node": ">=20"
